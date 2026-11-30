@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type {
   AdapterContext,
+  CloudAgentArtifacts,
+  CloudAgentArtifactsRequest,
   CloudAgentHandle,
   CloudAgentLaunchRequest,
   CloudAgentProvider,
@@ -21,6 +23,7 @@ const agentSchema = z.object({
 });
 const runSchema = z.object({
   id: z.string().min(1),
+  agentId: z.string().min(1),
   // Unknown future statuses read as running rather than wedging the poll.
   status: z.string(),
   git: z
@@ -29,6 +32,34 @@ const runSchema = z.object({
     })
     .optional(),
 });
+
+const terminalRunReport = runSchema.pick({ id: true, agentId: true }).extend({
+  status: z.enum(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]),
+  result: z.string().optional(),
+});
+const artifactList = z.object({
+  items: z
+    .array(z.object({ path: z.string(), sizeBytes: z.number().int().nonnegative() }))
+    .max(100),
+});
+const artifactDownload = z.object({ url: z.string() });
+const OUTPUT_SCOPE = /^[\da-f]{32}$/;
+const ARTIFACT_STORAGE_HOST = /^cloud-agent-artifacts\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/;
+
+function outputFolder(scope: string) {
+  if (!OUTPUT_SCOPE.test(scope)) throw new Error("Invalid cloud agent artifact scope");
+  return `artifacts/rakazo-${scope}`;
+}
+
+function promptWithArtifacts(prompt: string, scope?: string) {
+  if (scope === undefined) return prompt;
+  const folder = outputFolder(scope);
+  return `${prompt}
+
+If this task produces files to deliver, copy those files to /opt/cursor/${folder}/ with simple filenames (letters, numbers, dots, underscores or hyphens). In your final report cite each delivered file on its own line using this format, with its actual SHA-256 from sha256sum:
+- [filename](${folder}/filename) sha256:<64 lowercase hex characters>
+Do not copy or cite files from earlier runs unless you are delivering a new copy for this task. Do not create files to deliver for a pull-request-only task.`;
+}
 
 export interface CursorCloudAgentOptions {
   apiKey: string;
@@ -54,7 +85,7 @@ export class CursorCloudAgentProvider implements CloudAgentProvider {
       id: "cursor",
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { launch: true, reply: true, cancel: true, offline: false },
+      capabilities: { launch: true, reply: true, cancel: true, artifacts: true, offline: false },
     };
   }
 
@@ -70,7 +101,7 @@ export class CursorCloudAgentProvider implements CloudAgentProvider {
       {
         agentId: id,
         prompt: {
-          text: request.prompt,
+          text: promptWithArtifacts(request.prompt, request.artifactScope),
           ...(request.images?.length ? { images: request.images } : {}),
         },
         ...(request.repository ? { repos: [{ url: request.repository }] } : {}),
@@ -133,7 +164,7 @@ export class CursorCloudAgentProvider implements CloudAgentProvider {
       `/v1/agents/${encodeURIComponent(id)}/runs`,
       {
         prompt: {
-          text: request.prompt,
+          text: promptWithArtifacts(request.prompt, request.artifactScope),
           ...(request.images?.length ? { images: request.images } : {}),
         },
       },
@@ -163,6 +194,111 @@ export class CursorCloudAgentProvider implements CloudAgentProvider {
     return this.get(id, context, snapshot.latestRunId);
   }
 
+  async collectArtifacts(
+    { agentId, runId, scope, maxFiles, maxBytes }: CloudAgentArtifactsRequest,
+    context: AdapterContext,
+  ): Promise<CloudAgentArtifacts> {
+    const folder = outputFolder(scope);
+    const agentPath = `/v1/agents/${encodeURIComponent(agentId)}`;
+    const { signal } = context;
+    const report = terminalRunReport.safeParse(
+      await this.request(
+        "GET",
+        `${agentPath}/runs/${encodeURIComponent(runId)}`,
+        undefined,
+        signal,
+      ),
+    );
+    const result: CloudAgentArtifacts = { files: [] };
+    if (!report.success || report.data.agentId !== agentId || report.data.id !== runId)
+      return { ...result, issue: "unverified" };
+    if (!report.data.result) return result;
+
+    // The inventory is agent-wide. A scoped relative path and the expected bytes must both
+    // appear in this exact run's final report; an ordinary link is never a fetch instruction.
+    const citations = new Map<string, string | null>();
+    const citation = new RegExp(
+      `^- \\[[^\\]\\r\\n]+\\]\\((${folder}/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,254})\\) sha256:([\\da-f]{64})$`,
+    );
+    for (const line of report.data.result.split(/\r?\n/)) {
+      const match = citation.exec(line.trim());
+      if (!match) {
+        if (/\bartifacts\//.test(line)) result.issue = "unverified";
+        continue;
+      }
+      const [, path, hash] = match;
+      const prior = citations.get(path!);
+      citations.set(path!, prior !== undefined && prior !== hash ? null : hash!);
+    }
+    if (!citations.size) return result;
+
+    const inventory = artifactList.parse(
+      await this.request("GET", `${agentPath}/artifacts`, undefined, signal),
+    );
+    let remaining = maxBytes;
+    for (const [path, hash] of citations) {
+      if (!hash) {
+        result.issue = "unverified";
+        continue;
+      }
+      const matches = inventory.items.filter((file) => file.path === path);
+      const size = matches[0]?.sizeBytes;
+      if (matches.length !== 1 || !size || size > remaining || result.files.length >= maxFiles) {
+        result.issue ??= "unavailable";
+        continue;
+      }
+      try {
+        const download = artifactDownload.parse(
+          await this.request(
+            "GET",
+            `${agentPath}/artifacts/download?${new URLSearchParams({ path })}`,
+            undefined,
+            signal,
+          ),
+        );
+        const bytes = await this.downloadArtifact(download.url, size, signal);
+        if (createHash("sha256").update(bytes).digest("hex") !== hash) {
+          result.issue = "unverified";
+          continue;
+        }
+        result.files.push({ name: path.slice(folder.length + 1), bytes });
+        remaining -= bytes.byteLength;
+      } catch {
+        result.issue ??= "unavailable";
+        if (signal.aborted) break;
+      }
+    }
+    return result;
+  }
+
+  private async downloadArtifact(href: string, size: number, signal: AbortSignal) {
+    const url = new URL(href);
+    if (
+      url.protocol !== "https:" ||
+      !ARTIFACT_STORAGE_HOST.test(url.hostname) ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.hash ||
+      !url.searchParams.has("X-Amz-Signature")
+    )
+      throw new Error("Invalid cloud agent artifact host");
+    const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
+    const response = await this.fetchImpl(url, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "error",
+      signal: boundedSignal,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error("Cloud agent artifact download failed");
+    }
+    const bytes = await readBodyCapped(response, size, boundedSignal);
+    if (bytes.byteLength !== size) throw new Error("Cloud agent artifact size changed");
+    return bytes;
+  }
+
   private async agent(id: string, signal: AbortSignal) {
     const parsed = agentSchema.safeParse(
       await this.request("GET", `/v1/agents/${encodeURIComponent(id)}`, undefined, signal),
@@ -175,6 +311,7 @@ export class CursorCloudAgentProvider implements CloudAgentProvider {
     agent: z.infer<typeof agentSchema>,
     run: z.infer<typeof runSchema>,
   ): CloudAgentSnapshot {
+    if (run.agentId !== agent.id) throw new Error("Invalid cloud agent run owner");
     const status: CloudAgentStatus =
       run.status === "FINISHED"
         ? "finished"

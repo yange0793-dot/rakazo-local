@@ -1,5 +1,9 @@
 import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
-import { cloudAgentBlockFromPayload } from "./cloud-agent.js";
+import {
+  cloudAgentAttachmentsFromPayload,
+  cloudAgentBlockFromPayload,
+  updateCloudAgentBlocks,
+} from "./cloud-agent.js";
 import { preserveIdentitySource } from "./identity-source.js";
 import { payloadAuthor } from "./message-replies.js";
 import { modelFallbackFailure, parseModelFallbackFailure } from "./run-error.js";
@@ -95,8 +99,10 @@ export function projectMessages(
       const block = cloudAgentBlockFromPayload(payload);
       for (const message of messages) {
         if (message.id === payload.messageId)
-          message.blocks = message.blocks.map((old) =>
-            old.kind === "cloud_agent" && old.agentId === block.agentId ? block : old,
+          message.blocks = updateCloudAgentBlocks(
+            message.blocks,
+            block,
+            cloudAgentAttachmentsFromPayload(payload.attachments),
           );
       }
       continue;

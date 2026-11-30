@@ -1,6 +1,7 @@
 import type {
   BillingCancellationReason,
   ByokTier,
+  CloudAgentArtifactIssue,
   CacheCapabilities as ConnectionCacheCapabilities,
   ConnectionCatalogItem,
   MemoryDerivedSpan,
@@ -1461,6 +1462,8 @@ export interface CloudAgentCapabilities {
   launch: boolean;
   reply: boolean;
   cancel: boolean;
+  /** Can retrieve verified file references from a specific run's final report. */
+  artifacts?: boolean;
   /** True when the adapter never leaves the process (tests / Playwright). */
   offline?: boolean;
 }
@@ -1474,6 +1477,8 @@ export interface CloudAgentLaunchRequest {
   repository?: string;
   images?: CloudAgentImage[];
   openPr?: boolean;
+  /** Server-generated, distinct output scope for this launch; never accepted from tool input. */
+  artifactScope?: string;
   signal?: AbortSignal;
 }
 
@@ -1499,7 +1504,23 @@ export interface CloudAgentSnapshot {
 export interface CloudAgentReplyRequest {
   prompt: string;
   images?: CloudAgentImage[];
+  /** Server-generated, distinct output scope for this follow-up. */
+  artifactScope?: string;
   signal?: AbortSignal;
+}
+
+export interface CloudAgentArtifactsRequest {
+  agentId: string;
+  runId: string;
+  scope: string;
+  maxFiles: number;
+  maxBytes: number;
+}
+
+export interface CloudAgentArtifacts {
+  /** Bytes attested by the exact run's final report and the provider's artifact service. */
+  files: { name: string; bytes: Uint8Array }[];
+  issue?: CloudAgentArtifactIssue;
 }
 
 /**

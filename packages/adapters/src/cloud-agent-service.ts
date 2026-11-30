@@ -26,6 +26,43 @@ export function cloudAgentBlock(agent: CloudAgent) {
   return cloudAgentBlockFromPayload({ ...agent, agentId: agent.id });
 }
 
+async function createCloudAgentCard(
+  tx: Parameters<typeof createThreadMessageInTransaction>[0],
+  deps: CloudAgentDeps,
+  agent: CloudAgent,
+  runId: string,
+  pendingFollowup = false,
+) {
+  const blocks = [cloudAgentBlock(pendingFollowup ? { ...agent, latestRunId: null } : agent)];
+  const lease = runLeaseFor(deps, runId);
+  const message = await createThreadMessageInTransaction(tx, {
+    threadId: agent.threadId,
+    botId: agent.botId,
+    runId,
+    role: "bot",
+    blocks,
+    lease,
+  });
+  const saved = await tx.cloudAgent.update({
+    where: { id: agent.id },
+    data: { messageId: message.id },
+  });
+  const event = await appendEventInTransaction(tx, {
+    spaceId: agent.spaceId,
+    threadId: agent.threadId,
+    botId: agent.botId,
+    runId,
+    lease,
+    type: "thread.message.created",
+    payload: { messageId: message.id, role: "bot", blocks },
+  });
+  return {
+    agent: saved,
+    seq: event.seq,
+    firstResponseRunId: event.firstResponse ? runId : undefined,
+  };
+}
+
 /** Queue an intent only after scope and owner checks. The worker owns remote I/O. */
 export async function executeCloudAgentTool(
   deps: CloudAgentDeps,
@@ -54,6 +91,8 @@ export async function executeCloudAgentTool(
         if (
           existing.spaceId !== context.spaceId ||
           existing.userId !== context.userId ||
+          existing.botId !== context.botId ||
+          existing.threadId !== run.threadId ||
           existing.providerKey !== connection.key
         ) {
           throw new Error("Cloud agent operation scope changed");
@@ -72,36 +111,10 @@ export async function executeCloudAgentTool(
           launchRequest: request,
         },
       });
-      const blocks = [cloudAgentBlock(created)];
-      const message = await createThreadMessageInTransaction(tx, {
-        threadId: run.threadId,
-        botId: context.botId,
-        runId: run.id,
-        role: "bot",
-        blocks,
-        lease: runLeaseFor(deps, run.id),
-      });
-      const saved = await tx.cloudAgent.update({
-        where: { id: created.id },
-        data: { messageId: message.id },
-      });
-      const event = await appendEventInTransaction(tx, {
-        spaceId: context.spaceId,
-        threadId: run.threadId,
-        botId: context.botId,
-        runId: run.id,
-        lease: runLeaseFor(deps, run.id),
-        type: "thread.message.created",
-        payload: { messageId: message.id, role: "bot", blocks },
-      });
-      return {
-        agent: saved,
-        seq: event.seq,
-        firstResponseRunId: event.firstResponse ? run.id : undefined,
-      };
+      return createCloudAgentCard(tx, deps, created, run.id);
     }, THREAD_LOCK_TRANSACTION_OPTIONS);
     agent = result.agent;
-    if (result.seq !== undefined)
+    if ("seq" in result)
       await deps.events
         .notify(run.threadId, result.seq, result.firstResponseRunId)
         .catch(() => undefined);
@@ -117,6 +130,8 @@ export async function executeCloudAgentTool(
     if (!owned) return { error: "Unknown cloud agent." };
     agent = owned;
     if (name === "cloud_agent_reply") {
+      if (agent.threadId !== run.threadId || agent.botId !== context.botId)
+        return { error: "Continue this cloud agent from its original chat." };
       if (
         agent.status === "running" ||
         agent.followup ||
@@ -126,19 +141,33 @@ export async function executeCloudAgentTool(
         return { error: "Wait for the current cloud agent operation to finish." };
       }
       const { id: _id, ...followup } = cloudAgentReplySchema.parse(args);
-      const updated = await deps.prisma.cloudAgent.updateMany({
-        where: { id: agent.id, version: agent.version },
-        data: {
-          followup,
-          followupDispatchedAt: null,
-          status: "running",
-          generation: { increment: 1 },
-          version: { increment: 1 },
-          nextPollAt: new Date(),
-          errorCount: 0,
-        },
-      });
-      if (!updated.count) return { error: "Cloud agent changed; check its status and try again." };
+      const result = await deps.prisma.$transaction(async (tx) => {
+        // As at launch, serialize the new card and intent with clearing the chat.
+        await tx.thread.update({
+          where: { id: agent.threadId, spaceId: agent.spaceId },
+          data: { nextMessageSeq: { increment: 0 } },
+        });
+        const [updated] = await tx.cloudAgent.updateManyAndReturn({
+          where: { id: agent.id, version: agent.version },
+          data: {
+            followup,
+            followupDispatchedAt: null,
+            status: "running",
+            branch: null,
+            prUrl: null,
+            generation: { increment: 1 },
+            version: { increment: 1 },
+            nextPollAt: new Date(),
+            errorCount: 0,
+          },
+        });
+        if (!updated) return null;
+        return createCloudAgentCard(tx, deps, updated, run.id, true);
+      }, THREAD_LOCK_TRANSACTION_OPTIONS);
+      if (!result) return { error: "Cloud agent changed; check its status and try again." };
+      await deps.events
+        .notify(run.threadId, result.seq, result.firstResponseRunId)
+        .catch(() => undefined);
     } else if (name === "cloud_agent_cancel") {
       await deps.prisma.cloudAgent.update({
         where: { id: agent.id },

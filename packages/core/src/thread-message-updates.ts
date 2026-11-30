@@ -1,5 +1,9 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { cloudAgentBlockFromPayload } from "./cloud-agent.js";
+import {
+  cloudAgentAttachmentsFromPayload,
+  cloudAgentBlockFromPayload,
+  updateCloudAgentBlocks,
+} from "./cloud-agent.js";
 
 /** Computer-card state while a takeover is still waiting on the user. */
 export const TAKEOVER_COMPUTER_PENDING_STATE = "Needs you";
@@ -58,21 +62,21 @@ export function updateCloudAgentMessages<Message extends { id: string; blocks: M
   messages: readonly Message[],
   payload: Record<string, unknown>,
 ): Message[] {
-  const agentId = String(payload.agentId ?? "");
-  const messageId = String(payload.messageId ?? "");
   const block = cloudAgentBlockFromPayload(payload);
+  const messageId = typeof payload.messageId === "string" ? payload.messageId : undefined;
+  const matching = (message: Message) =>
+    message.blocks.some(
+      (existing) => existing.kind === "cloud_agent" && existing.agentId === block.agentId,
+    );
+  // Older events without a message id are usable only if that agent has one card.
+  const candidates = messageId ? [] : messages.filter(matching);
+  const target = messageId ?? (candidates.length === 1 ? candidates[0]?.id : undefined);
+  const attachments = messageId ? cloudAgentAttachmentsFromPayload(payload.attachments) : [];
   return messages.map((message) => {
-    if (
-      (messageId && message.id === messageId) ||
-      message.blocks.some(
-        (existing) => existing.kind === "cloud_agent" && existing.agentId === agentId,
-      )
-    ) {
+    if (message.id === target && matching(message)) {
       return {
         ...message,
-        blocks: message.blocks.map((existing) =>
-          existing.kind === "cloud_agent" && existing.agentId === agentId ? block : existing,
-        ),
+        blocks: updateCloudAgentBlocks(message.blocks, block, attachments),
       };
     }
     return message;

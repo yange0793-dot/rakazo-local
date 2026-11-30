@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AdapterContext } from "@rakazo/adapter-kit";
 import { CloudAgentRequestRejected, CloudAgentRetryLater } from "@rakazo/adapter-kit";
 import { describe, expect, it } from "vitest";
@@ -12,7 +13,98 @@ const context: AdapterContext = {
   signal: new AbortController().signal,
 };
 
+const scope = "0123456789abcdef0123456789abcdef";
+const resultFile = `artifacts/rakazo-${scope}/result.csv`;
+const resultBytes = Buffer.from("a,42\n");
+const resultHash = createHash("sha256").update(resultBytes).digest("hex");
+const resultCitation = `- [Result](${resultFile}) sha256:${resultHash}`;
+
+async function artifactFixture(rewrite?: (url: URL) => Response | undefined) {
+  const wire = new CursorCloudAgentEmulator();
+  const provider = new CursorCloudAgentProvider({
+    apiKey: "fake-key",
+    fetch: (input, init) =>
+      Promise.resolve(rewrite?.(new URL(String(input))) ?? wire.fetch(input, init)),
+  });
+  const agent = await provider.launch(
+    { idempotencyKey: "artifacts", prompt: "Task", artifactScope: scope },
+    context,
+  );
+  wire.setArtifact(agent.id, resultFile, resultBytes);
+  const request = {
+    agentId: agent.id,
+    runId: agent.latestRunId!,
+    scope,
+    maxFiles: 4,
+    maxBytes: 100,
+  };
+  return { wire, agent, request, collect: () => provider.collectArtifacts(request, context) };
+}
+
 describe("Cursor HTTP boundary", () => {
+  it.each(["agent", "run"] as const)(
+    "does not trust a final report returned for a different %s",
+    async (wrong) => {
+      const { wire, collect } = await artifactFixture((url) =>
+        url.pathname.includes("/runs/")
+          ? Response.json({
+              id: wrong === "run" ? "other-run" : "run-1",
+              agentId: wrong === "agent" ? "other-agent" : url.pathname.split("/")[3],
+              status: "FINISHED",
+              result: resultCitation,
+            })
+          : undefined,
+      );
+      expect(await collect()).toEqual({ files: [], issue: "unverified" });
+      expect(wire.requests.some(({ path }) => path.includes("/artifacts"))).toBe(false);
+      expect(wire.downloads).toEqual([]);
+    },
+  );
+  it("never fetches an external report URL or an untrusted presigned URL", async () => {
+    const hosts: string[] = [];
+    const { wire, agent, collect } = await artifactFixture((url) => {
+      hosts.push(url.hostname);
+      if (url.pathname.endsWith("/artifacts/download"))
+        return Response.json({
+          url: "https://outside.example/result.csv?X-Amz-Signature=fake",
+        });
+      return undefined;
+    });
+    wire.complete(agent.id, {
+      result: `${resultCitation}\n[Other](https://outside.example/result.csv)`,
+    });
+    expect(await collect()).toEqual({ files: [], issue: "unavailable" });
+    expect(new Set(hosts)).toEqual(new Set(["api.cursor.com"]));
+    expect(wire.downloads).toEqual([]);
+  });
+  it("rejects overwritten or over-budget artifacts before delivery", async () => {
+    const { wire, agent, request, collect } = await artifactFixture();
+    wire.complete(agent.id, { result: resultCitation });
+    wire.setArtifact(agent.id, resultFile, Buffer.from("a,43\n"));
+    expect(await collect()).toEqual({ files: [], issue: "unverified" });
+    expect(wire.downloads).toEqual([resultFile]);
+    request.maxBytes = resultBytes.byteLength - 1;
+    expect(await collect()).toEqual({ files: [], issue: "unavailable" });
+    expect(wire.downloads).toEqual([resultFile]);
+  });
+  it("reports an unavailable body and still returns the other verified file", async () => {
+    const other = `artifacts/rakazo-${scope}/other.csv`;
+    const signedHost = "cloud-agent-artifacts.s3.us-east-1.amazonaws.com";
+    const { wire, agent, collect } = await artifactFixture((url) =>
+      url.hostname === signedHost && url.pathname.endsWith(encodeURIComponent(resultFile))
+        ? new Response(null, { status: 410 })
+        : undefined,
+    );
+    wire.setArtifact(agent.id, other, resultBytes);
+    wire.complete(agent.id, {
+      result: `${resultCitation}\n- [Other](${other}) sha256:${resultHash}`,
+    });
+    expect(await collect()).toEqual({
+      files: [{ name: "other.csv", bytes: Uint8Array.from(resultBytes) }],
+      issue: "unavailable",
+    });
+    expect(wire.downloads).toEqual([other]);
+  });
   it("keeps a duplicate create recoverable when the accepted agent is not yet readable", async () => {
     const provider = new CursorCloudAgentProvider({
       apiKey: "fake-key",

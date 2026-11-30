@@ -36,6 +36,8 @@ import type {
   BrowserPurchaseCheckResult,
   BrowserSnapshotRequest,
   BrowserSnapshotResult,
+  CloudAgentArtifacts,
+  CloudAgentArtifactsRequest,
   CloudAgentCapabilities,
   CloudAgentHandle,
   CloudAgentLaunchRequest,
@@ -733,6 +735,11 @@ export interface CloudAgentProvider {
     context: AdapterContext,
   ): Promise<CloudAgentHandle>;
   cancel(id: string, context: AdapterContext, runId?: string): Promise<CloudAgentSnapshot>;
+  /** Must not return a file based on its name, agent inventory alone, or a report-supplied URL. */
+  collectArtifacts?(
+    request: CloudAgentArtifactsRequest,
+    context: AdapterContext,
+  ): Promise<CloudAgentArtifacts>;
 }
 
 /**

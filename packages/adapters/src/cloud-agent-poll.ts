@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AdapterContext,
+  ArtifactStore,
   BackgroundJobPayloads,
   CloudAgentSnapshot,
 } from "@rakazo/adapter-kit";
@@ -10,10 +11,11 @@ import {
   runContinueJob,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { cloudAgentHttpsUrl } from "@rakazo/core";
+import { cloudAgentHttpsUrl, messageBlockForArtifact, updateCloudAgentBlocks } from "@rakazo/core";
 import type { CloudAgent } from "@rakazo/db";
-import { appendEventInTransaction, Prisma } from "@rakazo/db";
+import { appendEventInTransaction, Prisma, THREAD_LOCK_TRANSACTION_OPTIONS } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { cloudAgentArtifactScope, stageCloudAgentArtifacts } from "./cloud-agent-artifacts.js";
 import { cloudAgentsEnabled } from "./cloud-agent-factory.js";
 import type { CloudAgentDeps } from "./cloud-agent-service.js";
 import { cloudAgentBlock, enqueueCloudAgent } from "./cloud-agent-service.js";
@@ -21,9 +23,14 @@ import { cloudAgentLaunchSchema, cloudAgentPromptSchema } from "./cloud-agent-to
 
 const FOLLOWUP_SETTLE_MS = 5 * 60_000;
 
+type CloudAgentPollDeps = CloudAgentDeps & {
+  artifacts: ArtifactStore;
+  maxUploadSizeBytes?: number;
+};
+
 /** Reconcile one persisted intent. A fenced lease serializes remote mutations. */
 export async function pollCloudAgent(
-  deps: CloudAgentDeps,
+  deps: CloudAgentPollDeps,
   payload: BackgroundJobPayloads["cloud_agent.poll"],
 ) {
   const connection = deps.cloudAgent;
@@ -32,6 +39,10 @@ export async function pollCloudAgent(
     where: { id: payload.agentId, providerKey: connection.key },
   });
   if (!stored?.nextPollAt || !cloudAgentsEnabled(connection, stored.spaceId)) return;
+  const provider = connection.provider;
+  const collectArtifacts = provider.describe().capabilities.artifacts
+    ? provider.collectArtifacts?.bind(provider)
+    : undefined;
   const token = randomUUID();
   const claimed = await deps.prisma.cloudAgent.updateMany({
     where: {
@@ -51,7 +62,31 @@ export async function pollCloudAgent(
     botId: agent.botId,
     signal: AbortSignal.timeout(60_000),
   };
-  const provider = connection.provider;
+  const scope = cloudAgentArtifactScope(agent.id, agent.generation);
+  const artifactRequest = collectArtifacts ? { artifactScope: scope } : {};
+  async function finishSnapshot(
+    snapshot: CloudAgentSnapshot,
+    extra: Prisma.CloudAgentUpdateManyMutationInput = {},
+    abandoned = false,
+  ) {
+    if (agent.remoteId && agent.remoteId !== snapshot.id)
+      throw new Error("Cloud agent snapshot changed its remote identity");
+    const delivery =
+      !abandoned &&
+      collectArtifacts &&
+      snapshot.status !== "running" &&
+      snapshot.latestRunId &&
+      agent.wakeGeneration < agent.generation
+        ? await stageCloudAgentArtifacts(
+            collectArtifacts,
+            deps.artifacts,
+            { agentId: snapshot.id, runId: snapshot.latestRunId, scope },
+            context,
+            deps.maxUploadSizeBytes,
+          )
+        : undefined;
+    await finishPoll(deps, agent, { ...snapshotData(snapshot), ...extra }, abandoned, delivery);
+  }
   try {
     const [card, member, bot] = await Promise.all([
       deps.prisma.message.findFirst({
@@ -85,12 +120,13 @@ export async function pollCloudAgent(
       if (!marked.count) return;
       const request = cloudAgentLaunchSchema.parse(agent.launchRequest);
       try {
-        const snapshot = await provider.launch({ ...request, idempotencyKey: agent.id }, context);
-        await finishPoll(
-          deps,
-          agent,
+        const snapshot = await provider.launch(
+          { ...request, idempotencyKey: agent.id, ...artifactRequest },
+          context,
+        );
+        await finishSnapshot(
+          snapshot,
           {
-            ...snapshotData(snapshot),
             remoteId: snapshot.id,
             launchRequest: {},
             cancelRequested: abandoned || agent.cancelRequested,
@@ -135,29 +171,24 @@ export async function pollCloudAgent(
         await retryPoll(deps, agent);
         return;
       }
-      await finishPoll(
-        deps,
-        agent,
-        {
-          ...(pending ? { status: "cancelled" } : snapshotData(snapshot)),
-          cancelRequested: !pending && snapshot.status === "running",
-          followup: Prisma.DbNull,
-          followupDispatchedAt: null,
-        },
-        abandoned,
-      );
+      const extra = {
+        cancelRequested: !pending && snapshot.status === "running",
+        followup: Prisma.DbNull,
+        followupDispatchedAt: null,
+      };
+      if (pending) await finishPoll(deps, agent, { ...extra, status: "cancelled" }, abandoned);
+      else await finishSnapshot(snapshot, extra, abandoned);
       return;
     }
     if (agent.followup) {
       if (dispatchedAt) {
         // Follow-ups have no idempotency key: resend only once the run list has settled.
         const snapshot = await provider.get(agent.remoteId, context);
-        if (snapshot.latestRunId === agent.latestRunId) {
+        if (!snapshot.latestRunId || snapshot.latestRunId === agent.latestRunId) {
           await retryPoll(deps, agent, undefined, unsent ? { followupDispatchedAt: null } : {});
           return;
         }
-        await finishPoll(deps, agent, {
-          ...snapshotData(snapshot),
+        await finishSnapshot(snapshot, {
           followup: Prisma.DbNull,
           followupDispatchedAt: null,
         });
@@ -170,13 +201,12 @@ export async function pollCloudAgent(
         try {
           const snapshot = await provider.reply(
             agent.remoteId,
-            cloudAgentPromptSchema.parse(agent.followup),
+            { ...cloudAgentPromptSchema.parse(agent.followup), ...artifactRequest },
             context,
           );
           if (!snapshot.latestRunId || snapshot.latestRunId === agent.latestRunId)
             throw new Error("Cloud agent follow-up did not identify a new run");
-          await finishPoll(deps, agent, {
-            ...snapshotData(snapshot),
+          await finishSnapshot(snapshot, {
             followup: Prisma.DbNull,
             followupDispatchedAt: null,
           });
@@ -198,7 +228,9 @@ export async function pollCloudAgent(
     }
     // A specific run cannot regress to stale agent-level metadata after a follow-up.
     const snapshot = await provider.get(agent.remoteId, context, agent.latestRunId ?? undefined);
-    await finishPoll(deps, agent, snapshotData(snapshot));
+    if (agent.latestRunId && snapshot.latestRunId !== agent.latestRunId)
+      throw new Error("Cloud agent snapshot changed its pinned run");
+    await finishSnapshot(snapshot);
   } catch (error) {
     if (error instanceof CloudAgentRequestRejected && error.reason !== "invalid") {
       // The remote agent or run is gone. Polling it again can never succeed.
@@ -240,8 +272,8 @@ function snapshotData(snapshot: CloudAgentSnapshot): Prisma.CloudAgentUpdateMany
     title: snapshot.title,
     status: snapshot.status,
     url: cloudAgentHttpsUrl(snapshot.url) ?? "",
-    branch: snapshot.branch,
-    prUrl: snapshot.prUrl ? (cloudAgentHttpsUrl(snapshot.prUrl) ?? "") : undefined,
+    branch: snapshot.branch ?? null,
+    prUrl: cloudAgentHttpsUrl(snapshot.prUrl) ?? null,
     latestRunId: snapshot.latestRunId,
   };
 }
@@ -279,106 +311,148 @@ async function finishPoll(
   agent: CloudAgent,
   data: Prisma.CloudAgentUpdateManyMutationInput,
   abandoned = false,
+  delivery?: Awaited<ReturnType<typeof stageCloudAgentArtifacts>>,
 ) {
-  const committed = await deps.prisma.$transaction(async (tx) => {
-    // Same lock order as clearing chat: thread first, then message/run changes.
-    const thread = await tx.thread.updateMany({
-      where: {
-        id: agent.threadId,
-        spaceId: agent.spaceId,
-      },
-      data: { nextEventSeq: { increment: 0 } },
-    });
-    const message = thread.count
-      ? await tx.message.findFirst({
-          where: {
-            id: agent.messageId ?? "",
-            threadId: agent.threadId,
-          },
-        })
-      : null;
-    const [member, bot] = await Promise.all([
-      tx.spaceMember.findUnique({
-        where: { spaceId_userId: { spaceId: agent.spaceId, userId: agent.userId } },
-        select: { id: true },
-      }),
-      tx.bot.findFirst({
-        where: { id: agent.botId, spaceId: agent.spaceId, archivedAt: null },
-        select: { id: true },
-      }),
-    ]);
-    const detached = abandoned || !message || !member || !bot;
-    const status = typeof data.status === "string" ? data.status : agent.status;
-    const terminal = status !== "running";
-    const cancelRequested =
-      !terminal && (detached || data.cancelRequested === true || agent.cancelRequested);
-    const nextPollAt = terminal ? null : new Date(Date.now() + 5_000);
-    const updated = await tx.cloudAgent.updateMany({
-      where: fence(agent),
-      data: {
-        ...data,
-        cancelRequested,
-        nextPollAt,
-        errorCount: 0,
-        leaseToken: null,
-        leaseExpiresAt: null,
-        version: { increment: 1 },
-      },
-    });
-    if (!updated.count) return null;
-    const saved = await tx.cloudAgent.findUniqueOrThrow({ where: { id: agent.id } });
-    let seq: number | undefined;
-    let wakeRunId: string | undefined;
-    if (message && !detached) {
-      const nextBlock = cloudAgentBlock(saved);
-      const blocks = (message.blocks as MessageBlock[]).map((block) =>
-        block.kind === "cloud_agent" && block.agentId === agent.id ? nextBlock : block,
-      );
-      if (JSON.stringify(blocks) !== JSON.stringify(message.blocks)) {
-        await tx.message.update({ where: { id: message.id }, data: { blocks } });
-        const event = await appendEventInTransaction(tx, {
+  const committed = await deps.prisma
+    .$transaction(async (tx) => {
+      // Same lock order as clearing chat: thread first, then message/run changes.
+      const [thread] = await tx.thread.updateManyAndReturn({
+        where: {
+          id: agent.threadId,
           spaceId: agent.spaceId,
-          threadId: agent.threadId,
-          botId: agent.botId,
-          type: "thread.cloud_agent",
-          payload: { messageId: message.id, ...nextBlock },
+        },
+        data: { nextEventSeq: { increment: 0 } },
+        select: { groupId: true },
+      });
+      const message = thread
+        ? await tx.message.findFirst({
+            where: {
+              id: agent.messageId ?? "",
+              threadId: agent.threadId,
+            },
+          })
+        : null;
+      const [member, bot] = await Promise.all([
+        tx.spaceMember.findUnique({
+          where: { spaceId_userId: { spaceId: agent.spaceId, userId: agent.userId } },
+          select: { id: true },
+        }),
+        tx.bot.findFirst({
+          where: { id: agent.botId, spaceId: agent.spaceId, archivedAt: null },
+          select: { id: true },
+        }),
+      ]);
+      const previousBlocks = (message?.blocks ?? []) as MessageBlock[];
+      const previousBlock = previousBlocks.find(
+        (block) => block.kind === "cloud_agent" && block.agentId === agent.id,
+      );
+      const detached = abandoned || !previousBlock || !member || !bot;
+      const status = typeof data.status === "string" ? data.status : agent.status;
+      const terminal = status !== "running";
+      const cancelRequested =
+        !terminal && (detached || data.cancelRequested === true || agent.cancelRequested);
+      const nextPollAt = terminal ? null : new Date(Date.now() + 5_000);
+      const updated = await tx.cloudAgent.updateMany({
+        where: fence(agent),
+        data: {
+          ...data,
+          cancelRequested,
+          nextPollAt,
+          errorCount: 0,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          version: { increment: 1 },
+        },
+      });
+      if (!updated.count) return null;
+      const saved = await tx.cloudAgent.findUniqueOrThrow({ where: { id: agent.id } });
+      let seq: number | undefined;
+      let wakeRunId: string | undefined;
+      let delivered = false;
+      if (message && previousBlock?.kind === "cloud_agent" && !detached) {
+        const nextBlock = cloudAgentBlock({
+          ...saved,
+          // A rejected follow-up never received a run; don't give its card the previous run's id.
+          latestRunId:
+            typeof data.latestRunId === "string"
+              ? data.latestRunId
+              : (previousBlock.latestRunId ?? null),
         });
-        seq = event.seq;
-      }
-      if (terminal && saved.wakeGeneration < saved.generation) {
-        // Provider text is untrusted. Wake with local identity and status only.
-        const summary = `Cloud agent ${agent.id} is ${status}. Use cloud_agent_status to inspect its result.`;
-        const task = await tx.task.create({
-          data: {
+        const attachments: ReturnType<typeof messageBlockForArtifact>[] = [];
+        const artifactIssue = delivery ? delivery.issue : previousBlock.artifactIssue;
+        if (artifactIssue) nextBlock.artifactIssue = artifactIssue;
+        if (delivery) {
+          for (const file of delivery.files) {
+            const row = await tx.artifact.create({
+              data: {
+                ...file,
+                spaceId: agent.spaceId,
+                userId: agent.userId,
+                botId: agent.botId,
+                groupId: thread?.groupId ?? null,
+                runId: message.runId,
+                standalone: true,
+              },
+            });
+            attachments.push(messageBlockForArtifact(row));
+          }
+          delivered = true;
+        }
+        const blocks = updateCloudAgentBlocks(previousBlocks, nextBlock, attachments);
+        if (JSON.stringify(blocks) !== JSON.stringify(message.blocks)) {
+          await tx.message.update({ where: { id: message.id }, data: { blocks } });
+          const event = await appendEventInTransaction(tx, {
             spaceId: agent.spaceId,
-            botId: agent.botId,
             threadId: agent.threadId,
-            userId: agent.userId,
-            prompt: summary,
-            status: "queued",
-          },
-        });
-        const run = await tx.run.create({
-          data: {
-            spaceId: agent.spaceId,
             botId: agent.botId,
-            threadId: agent.threadId,
-            userId: agent.userId,
-            taskId: task.id,
-            status: "queued",
-            trigger: "cloud_agent",
-            clientNonce: `cloud-agent-wake-run:${agent.id}:${saved.generation}`,
-          },
-        });
-        await tx.cloudAgent.update({
-          where: { id: agent.id },
-          data: { wakeGeneration: saved.generation },
-        });
-        wakeRunId = run.id;
+            type: "thread.cloud_agent",
+            payload: {
+              messageId: message.id,
+              ...nextBlock,
+              ...(attachments.length ? { attachments } : {}),
+            },
+          });
+          seq = event.seq;
+        }
+        if (terminal && saved.wakeGeneration < saved.generation) {
+          // Provider text is untrusted. Wake with local identity and status only.
+          const summary = `Cloud agent ${agent.id} is ${status}. Use cloud_agent_status to inspect its result.`;
+          const task = await tx.task.create({
+            data: {
+              spaceId: agent.spaceId,
+              botId: agent.botId,
+              threadId: agent.threadId,
+              userId: agent.userId,
+              prompt: summary,
+              status: "queued",
+            },
+          });
+          const run = await tx.run.create({
+            data: {
+              spaceId: agent.spaceId,
+              botId: agent.botId,
+              threadId: agent.threadId,
+              userId: agent.userId,
+              taskId: task.id,
+              status: "queued",
+              trigger: "cloud_agent",
+              clientNonce: `cloud-agent-wake-run:${agent.id}:${saved.generation}`,
+            },
+          });
+          await tx.cloudAgent.update({
+            where: { id: agent.id },
+            data: { wakeGeneration: saved.generation },
+          });
+          wakeRunId = run.id;
+        }
       }
-    }
-    return { seq, wakeRunId, nextPollAt };
-  });
+      return { seq, wakeRunId, nextPollAt, delivered };
+    }, THREAD_LOCK_TRANSACTION_OPTIONS)
+    .catch(async (error) => {
+      await delivery?.discard();
+      throw error;
+    });
+  if (!committed?.delivered) await delivery?.discard();
   if (!committed) return;
   if (committed.seq !== undefined)
     await deps.events.notify(agent.threadId, committed.seq).catch(() => undefined);

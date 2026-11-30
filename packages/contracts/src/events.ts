@@ -123,6 +123,9 @@ export const AskReceipt = z.object({
 });
 export type AskReceipt = z.infer<typeof AskReceipt>;
 
+export const CloudAgentArtifactIssue = z.enum(["unverified", "unavailable"]);
+export type CloudAgentArtifactIssue = z.infer<typeof CloudAgentArtifactIssue>;
+
 export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }),
   z.object({
@@ -301,6 +304,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     branch: z.string().optional(),
     prUrl: z.string().optional(),
     latestRunId: z.string().optional(),
+    artifactIssue: CloudAgentArtifactIssue.optional(),
   }),
   z.object({
     kind: z.literal("skill_draft"),

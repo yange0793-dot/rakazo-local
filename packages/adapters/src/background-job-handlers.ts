@@ -226,10 +226,7 @@ export function createBackgroundJobHandlers(deps: {
       await settleCallRequest(deps, { ...payload, from: ["ringing"], status: "missed" });
     }),
     "cloud_agent.poll": asOwner(cloudAgent, async (payload) => {
-      await pollCloudAgent(
-        { prisma: deps.prisma, jobs: deps.jobs, events: deps.events, cloudAgent: deps.cloudAgent },
-        payload,
-      );
+      await pollCloudAgent({ ...deps, cloudAgent: deps.cloudAgent }, payload);
     }),
     "purchase.poll": asOwner(purchase, async (payload) => {
       await pollPurchase(

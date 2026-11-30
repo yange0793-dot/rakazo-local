@@ -525,6 +525,7 @@ export const MessageView = memo(function MessageView({
                   target={artifactTarget}
                   artifactId={block.artifactId}
                   name={block.name}
+                  downloadable={blocks.some((item) => item.kind === "cloud_agent")}
                 />
               </div>
             );

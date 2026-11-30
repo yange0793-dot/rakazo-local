@@ -6,6 +6,7 @@ const ACTIVE_RUN = new Set(["CREATING", "RUNNING"]);
 interface WireRun {
   id: string;
   status: string;
+  result?: string;
 }
 
 interface WireAgent {
@@ -16,6 +17,7 @@ interface WireAgent {
   archived: boolean;
   latestRunId: string;
   runs: Map<string, WireRun>;
+  artifacts: Map<string, Uint8Array>;
   runningGets: number;
   branch?: string;
   prUrl?: string;
@@ -28,6 +30,7 @@ interface WireAgent {
 export class CursorCloudAgentEmulator {
   readonly agents = new Map<string, WireAgent>();
   readonly requests: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+  readonly downloads: string[] = [];
   /** The only bearer token accepted; change it to emulate a revoked key. */
   apiKey = EMULATOR_KEY;
   staleLatestRunId: string | undefined;
@@ -43,6 +46,19 @@ export class CursorCloudAgentEmulator {
   readonly fetch: typeof fetch = async (input, init) => {
     init?.signal?.throwIfAborted();
     const url = new URL(String(input));
+    if (url.origin === "https://cloud-agent-artifacts.s3.us-east-1.amazonaws.com") {
+      if (
+        new Headers(init?.headers).has("authorization") ||
+        init?.redirect !== "error" ||
+        init?.credentials !== "omit"
+      )
+        throw new Error("Unsafe artifact fetch");
+      const [, id, path] = url.pathname.split("/");
+      const artifact = path && decodeURIComponent(path);
+      const bytes = id && artifact ? this.agents.get(id)?.artifacts.get(artifact) : undefined;
+      if (artifact) this.downloads.push(artifact);
+      return bytes ? new Response(Uint8Array.from(bytes)) : error(404, "artifact_not_found");
+    }
     if (url.origin !== "https://api.cursor.com") throw new Error("Unexpected emulator origin");
     if (new Headers(init?.headers).get("authorization") !== `Bearer ${this.apiKey}`)
       return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
@@ -68,6 +84,7 @@ export class CursorCloudAgentEmulator {
         archived: false,
         latestRunId: "",
         runs: new Map(),
+        artifacts: new Map(),
         runningGets: 0,
       };
       this.agents.set(agent.id, agent);
@@ -77,6 +94,25 @@ export class CursorCloudAgentEmulator {
         throw new Error("Connection lost after create");
       }
       return Response.json({ agent: this.agentJson(agent), run: this.runJson(agent, run) });
+    }
+    const artifactMatch = /^\/v1\/agents\/([^/]+)\/artifacts(\/download)?$/.exec(url.pathname);
+    if (artifactMatch && method === "GET") {
+      const agent = this.agents.get(decodeURIComponent(artifactMatch[1]!));
+      if (!agent) return error(404, "agent_not_found");
+      if (!artifactMatch[2])
+        return Response.json({
+          items: [...agent.artifacts].map(([path, bytes]) => ({
+            path,
+            sizeBytes: bytes.byteLength,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          })),
+        });
+      const path = url.searchParams.get("path") ?? "";
+      if (!agent.artifacts.has(path)) return error(404, "artifact_not_found");
+      return Response.json({
+        url: `https://cloud-agent-artifacts.s3.us-east-1.amazonaws.com/${agent.id}/${encodeURIComponent(path)}?X-Amz-Signature=fake`,
+        expiresAt: "2026-01-01T00:15:00.000Z",
+      });
     }
     const match = /^\/v1\/agents\/([^/]+)(?:\/runs(?:\/([^/]+)(\/cancel)?)?)?$/.exec(url.pathname);
     const agent = match && this.agents.get(decodeURIComponent(match[1]!));
@@ -115,15 +151,20 @@ export class CursorCloudAgentEmulator {
     return error(404, "not_found");
   };
 
-  complete(id: string, options: { failed?: boolean; prUrl?: string } = {}) {
+  complete(id: string, options: { failed?: boolean; prUrl?: string; result?: string } = {}) {
     const agent = this.agents.get(id)!;
     this.setRunStatus(id, options.failed ? "ERROR" : "FINISHED");
+    agent.runs.get(agent.latestRunId)!.result = options.result;
     agent.branch = "emulator/task";
     agent.prUrl =
       options.prUrl ??
       (agent.autoCreatePR && agent.repository
         ? `${agent.repository.replace(/\.git$/, "")}/pull/1`
         : undefined);
+  }
+
+  setArtifact(id: string, path: string, bytes: Uint8Array) {
+    this.agents.get(id)!.artifacts.set(path, bytes);
   }
 
   /** Set the latest run to any wire status, including ones the adapter does not know. */
@@ -164,6 +205,7 @@ export class CursorCloudAgentEmulator {
       id: run.id,
       agentId: agent.id,
       status: run.status,
+      result: run.result,
       ...(agent.branch
         ? {
             git: {

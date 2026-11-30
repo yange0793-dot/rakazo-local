@@ -33,7 +33,7 @@ describe("shared message updates", () => {
     expect(messages).toHaveLength(5);
   });
 
-  it("updates every matching cloud block while preserving metadata and unrelated messages", () => {
+  it("updates only the target cloud card and adds its attachments once on replay", () => {
     const messages = [
       { id: "first", replyToMessageId: "reply", blocks: [cloud("agent"), cloud("other")] },
       { id: "second", replyToMessageId: "reply", blocks: [cloud("agent")] },
@@ -43,18 +43,31 @@ describe("shared message updates", () => {
         blocks: [{ kind: "text", text: "unchanged" } as MessageBlock],
       },
     ];
-    const result = updateCloudAgentMessages(messages, {
+    const file = {
+      kind: "file",
+      artifactId: "verified-file",
+      name: "result.csv",
+      mimeType: "text/csv",
+      size: 51,
+    };
+    const payload = {
       messageId: "first",
       agentId: "agent",
       status: "finished",
-    });
+      attachments: [file, file],
+    };
+    const result = updateCloudAgentMessages(messages, payload);
     expect(result.map((message) => message.id)).toEqual(["first", "second", "third"]);
     expect(result[0]?.replyToMessageId).toBe("reply");
     expect(result[0]?.blocks[0]).toMatchObject({ agentId: "agent", status: "finished" });
-    expect(result[1]?.blocks[0]).toMatchObject({ agentId: "agent", status: "finished" });
+    expect(result[1]).toBe(messages[1]);
     expect(result[0]?.blocks[1]).toBe(messages[0]?.blocks[1]);
     expect(result[2]).toBe(messages[2]);
     expect(messages[0]?.blocks[0]).toMatchObject({ status: "running" });
+    expect(result[0]?.blocks.at(-1)).toEqual(file);
+    expect(updateCloudAgentMessages(result, payload)).toEqual(result);
+    expect(updateCloudAgentMessages(result, { ...payload, messageId: "missing" })).toEqual(result);
+    expect(updateCloudAgentMessages(result, { ...payload, messageId: undefined })).toEqual(result);
   });
 
   it("settles only a pending takeover computer card", () => {

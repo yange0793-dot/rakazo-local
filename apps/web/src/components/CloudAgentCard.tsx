@@ -10,7 +10,8 @@ export function CloudAgentCard({
   block: Extract<MessageBlock, { kind: "cloud_agent" }>;
 }) {
   const prHref = cloudAgentHttpsUrl(block.prUrl);
-  const href = prHref ?? cloudAgentHttpsUrl(block.url);
+  const jobHref = cloudAgentHttpsUrl(block.url);
+  const href = prHref ?? jobHref;
   const content = (
     <Card size="sm" className="w-80 max-w-full" data-testid="cloud-agent-card">
       <CardContent className="flex flex-col gap-2">
@@ -53,11 +54,32 @@ export function CloudAgentCard({
       </CardContent>
     </Card>
   );
-  return href ? (
+  const card = href ? (
     <a href={href} target="_blank" rel="noreferrer" className="block max-w-full no-underline">
       {content}
     </a>
   ) : (
     content
+  );
+  if (!block.artifactIssue) return card;
+  return (
+    <div className="w-80 max-w-full">
+      {card}
+      <p className="mt-1.5 px-3 text-sm text-muted-foreground">
+        {block.artifactIssue === "unverified" ? (
+          <Trans>Could not verify which files belong to this run.</Trans>
+        ) : (
+          <Trans>Could not retrieve all files.</Trans>
+        )}
+        {prHref && jobHref && prHref !== jobHref ? (
+          <>
+            {" "}
+            <a href={jobHref} target="_blank" rel="noreferrer" className="underline">
+              <Trans>Open job</Trans>
+            </a>
+          </>
+        ) : null}
+      </p>
+    </div>
   );
 }

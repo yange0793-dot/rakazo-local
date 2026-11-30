@@ -398,6 +398,20 @@ describe("thread cards", () => {
     expect(onLongPress).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps both the PR and the job reachable when cloud files could not be retrieved", () => {
+    renderBlocks([
+      { ...cloud, prUrl: "https://example.test/pull/1", artifactIssue: "unavailable" },
+    ]);
+    const [pr, job] = [...container.querySelectorAll<HTMLElement>('[role="link"]')];
+    expect(pr?.textContent).toContain("Pull request");
+    expect(job?.textContent).toBe("Open job");
+    expect(container.textContent).toContain("Could not retrieve all files.");
+    act(() => pr?.click());
+    expect(Linking.openURL).toHaveBeenLastCalledWith("https://example.test/pull/1");
+    act(() => job?.click());
+    expect(Linking.openURL).toHaveBeenLastCalledWith("https://example.test/task");
+  });
+
   it("opens helpers independently and keeps each header in view through the toggle callback", () => {
     const onLongPress = vi.fn();
     const measurements: number[][] = [];

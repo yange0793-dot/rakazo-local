@@ -3,10 +3,12 @@ import { useLinkPrompt } from "@rakazo/chat-ui/web";
 import type { MessageBlock } from "@rakazo/contracts";
 import { appConnectedInput, waitForConnection } from "@rakazo/core";
 import { Button, Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { X } from "lucide-react";
+import { buttonVariants } from "@rakazo/ui-web/components/ui/button";
+import { Download, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BuiCard, SuccessPop } from "../../components/ai/primitives";
 import { ErrorNotice } from "../../components/ErrorNotice";
+import { IconTooltip } from "../../components/IconTooltip";
 import { OptionRow } from "../../components/OptionRow";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { chartViewport } from "../../lib/chart-viewport";
@@ -516,10 +518,12 @@ export function ArtifactImage({
   target,
   artifactId,
   name,
+  downloadable,
 }: {
   target: ArtifactTarget;
   artifactId: string;
   name: string;
+  downloadable?: boolean;
 }) {
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
@@ -563,15 +567,29 @@ export function ArtifactImage({
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent
             showCloseButton={false}
-            className="w-auto max-w-none bg-transparent p-0 ring-0 sm:max-w-none"
+            className="w-auto max-w-none gap-1 bg-transparent p-0 ring-0 sm:max-w-none"
           >
             <DialogTitle className="sr-only">{name}</DialogTitle>
-            <DialogClose
-              aria-label={t`Close image preview`}
-              render={<Button variant="ghost" size="icon-sm" className="absolute end-2 top-2" />}
-            >
-              <X />
-            </DialogClose>
+            <div className={downloadable ? "flex justify-end gap-1" : "absolute end-2 top-2"}>
+              {downloadable ? (
+                <IconTooltip label={t`Download ${name}`}>
+                  <a
+                    href={src}
+                    download={name}
+                    aria-label={t`Download ${name}`}
+                    className={buttonVariants({ variant: "secondary", size: "icon-sm" })}
+                  >
+                    <Download />
+                  </a>
+                </IconTooltip>
+              ) : null}
+              <DialogClose
+                aria-label={t`Close image preview`}
+                render={<Button variant={downloadable ? "secondary" : "ghost"} size="icon-sm" />}
+              >
+                <X />
+              </DialogClose>
+            </div>
             <img
               src={src}
               alt={name}

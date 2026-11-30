@@ -1,5 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AdapterContext, BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
+import { projectMessages } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   asSystem,
@@ -10,6 +15,7 @@ import {
   runAsTenant,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { LocalArtifactStore } from "./artifacts.js";
 import { CursorCloudAgentEmulator } from "./cloud-agent-emulator.js";
 import type { CloudAgentConnection } from "./cloud-agent-factory.js";
 import { pollCloudAgent } from "./cloud-agent-poll.js";
@@ -31,10 +37,12 @@ const describePostgres =
 describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulator)", () => {
   let prisma: PrismaClient;
   let db: ReturnType<typeof createDb>;
+  let artifactDir: string;
   const users: string[] = [];
-  beforeAll(() => {
+  beforeAll(async () => {
     db = createDb(process.env.DATABASE_URL!);
     prisma = db.prisma;
+    artifactDir = await mkdtemp(path.join(tmpdir(), "cloud-test-artifacts-"));
   });
   afterAll(async () => {
     if (!db) return;
@@ -43,6 +51,7 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     await prisma.user.deleteMany({ where: { id: { in: users } } });
     await db.prisma.$disconnect();
     await db.pool.end();
+    await rm(artifactDir, { recursive: true, force: true });
   });
 
   async function setup() {
@@ -105,6 +114,7 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     const deps = {
       prisma,
       jobs,
+      artifacts: new LocalArtifactStore(artifactDir),
       events: { notify: vi.fn(async () => undefined) },
       cloudAgent: connection,
     };
@@ -157,6 +167,20 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     const runs = async (agentId: string) => [
       ...wire.agents.get((await state(agentId)).remoteId!)!.runs.values(),
     ];
+    const artifactRows = () =>
+      runAsTenant({ spaceId: id, userId: id }, () =>
+        prisma.artifact.findMany({ where: { spaceId: id } }),
+      );
+    const card = async (messageId: string) =>
+      (await asSystem(prisma).message.findUniqueOrThrow({ where: { id: messageId } }))
+        .blocks as MessageBlock[];
+    const latestScope = () => {
+      const request = wire.requests.filter(({ method }) => method === "POST").at(-1);
+      const prompt = (request?.body?.prompt as { text?: string } | undefined)?.text ?? "";
+      const folder = prompt.match(/\/opt\/cursor\/(artifacts\/rakazo-[\da-f]{32})/)?.[1];
+      if (!folder) throw new Error("No scoped delivery instruction was dispatched");
+      return folder;
+    };
     return {
       id,
       bot,
@@ -176,6 +200,9 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
       finish,
       settle,
       runs,
+      artifactRows,
+      card,
+      latestScope,
     };
   }
 
@@ -265,6 +292,169 @@ describePostgres("cloud agent lifecycle and recovery (PostgreSQL + Cursor emulat
     await prisma.cloudAgent.update({ where: { id }, data: { nextPollAt: new Date() } });
     await h.poll(id);
     expect(await h.wakes()).toHaveLength(1);
+  });
+
+  function cite(path: string, bytes: Uint8Array) {
+    return `- [Result](${path}) sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  }
+
+  it("returns only each generation's cited file to its own card and opens matching durable bytes", async () => {
+    const h = await setup();
+    const id = await h.launch();
+    await h.poll(id);
+    const first = await h.state(id);
+    const remote = first.remoteId!;
+    const a = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const b = Buffer.from("sample,value\nB,234\n");
+    const pathA = `${h.latestScope()}/A.png`;
+    h.wire.setArtifact(remote, pathA, a);
+    h.wire.complete(remote, { result: cite(pathA, a) });
+    const pollAsOwner = () => runAsTenant(h.context, () => pollCloudAgent(h.deps, { agentId: id }));
+    await pollAsOwner();
+
+    const laterRun = await asSystem(prisma).run.create({
+      data: {
+        spaceId: h.id,
+        userId: h.id,
+        botId: h.bot.id,
+        threadId: h.thread.id,
+        taskId: h.run.taskId,
+        status: "completed",
+        trigger: "user",
+      },
+    });
+    const reply = await runAsTenant(h.context, () =>
+      executeCloudAgentTool(
+        h.deps,
+        { ...h.context, operationId: randomUUID() },
+        laterRun,
+        "cloud_agent_reply",
+        { id, prompt: "Make a CSV" },
+      ),
+    );
+    expect(reply).toMatchObject({ status: "running" });
+    // Also prove the scope survives a post-commit response loss and run reconciliation.
+    h.wire.loseNextReplyResponse = true;
+    await pollAsOwner();
+    const scopeB = h.latestScope();
+    expect(scopeB).not.toBe(pathA.slice(0, -"/A.png".length));
+    const pathB = `${scopeB}/B.csv`;
+    h.wire.setArtifact(remote, pathB, b);
+    h.wire.setArtifact(remote, `${scopeB}/uncited.csv`, b);
+    h.wire.complete(remote, { result: `${cite(pathB, b)}\n${cite(pathB, b)}` });
+    await Promise.all([pollAsOwner(), pollAsOwner()]);
+    const second = await h.state(id);
+    expect(second.messageId).not.toBe(first.messageId);
+    expect(second.latestRunId).not.toBe(first.latestRunId);
+    expect(h.wire.downloads).toEqual([pathA, pathB]);
+    const artifacts = await h.artifactRows();
+    expect(artifacts).toHaveLength(2);
+    const [rowA, rowB] = artifacts.sort((x, y) => x.name.localeCompare(y.name));
+    expect(rowA).toMatchObject({ name: "A.png", runId: h.run.id, standalone: true });
+    expect(rowB).toMatchObject({ name: "B.csv", runId: laterRun.id, standalone: true });
+    expect(await h.deps.artifacts.get(rowA!.storageKey, h.context)).toEqual(Uint8Array.from(a));
+    expect(await h.deps.artifacts.get(rowB!.storageKey, h.context)).toEqual(Uint8Array.from(b));
+    expect(await h.card(first.messageId!)).toEqual([
+      expect.objectContaining({ kind: "cloud_agent", latestRunId: first.latestRunId }),
+      expect.objectContaining({ kind: "image", artifactId: rowA!.id, name: "A.png" }),
+    ]);
+    expect(await h.card(second.messageId!)).toEqual([
+      expect.objectContaining({ kind: "cloud_agent", latestRunId: second.latestRunId }),
+      expect.objectContaining({ kind: "file", artifactId: rowB!.id, name: "B.csv" }),
+    ]);
+    const events = () =>
+      asSystem(prisma).event.findMany({
+        where: {
+          threadId: h.thread.id,
+          type: { in: ["thread.message.created", "thread.cloud_agent"] },
+        },
+        orderBy: { seq: "asc" },
+      });
+    const before = await events();
+    for (const message of projectMessages(before)) {
+      expect(message.blocks).toEqual(await h.card(message.id));
+    }
+    // Force a terminal job replay, in addition to the normal duplicate above.
+    await asSystem(prisma).cloudAgent.update({ where: { id }, data: { nextPollAt: new Date() } });
+    await pollAsOwner();
+    expect(await h.artifactRows()).toHaveLength(2);
+    expect(await events()).toHaveLength(before.length);
+    expect(await h.wakes()).toHaveLength(2);
+    expect(h.wire.downloads).toEqual([pathA, pathB]);
+  });
+
+  it.each(["unverified", "unavailable"] as const)(
+    "retains job and PR links and reports %s files without attaching them",
+    async (issue) => {
+      const h = await setup();
+      const id = await h.launch();
+      await h.poll(id);
+      const state = await h.state(id);
+      const b = Buffer.from("sample,value\nB,234\n");
+      const folder = issue === "unverified" ? "artifacts/other-run" : h.latestScope();
+      const path = `${folder}/B.csv`;
+      if (issue === "unverified") h.wire.setArtifact(state.remoteId!, path, b);
+      // The current-scope citation in the unavailable case is missing from inventory.
+      h.wire.complete(state.remoteId!, { result: cite(path, b) });
+      await h.poll(id);
+      expect(await h.card(state.messageId!)).toEqual([
+        expect.objectContaining({
+          kind: "cloud_agent",
+          status: "finished",
+          artifactIssue: issue,
+          url: expect.stringContaining("/agents/"),
+          prUrl: "https://github.com/example/demo/pull/1",
+        }),
+      ]);
+      expect(await h.artifactRows()).toHaveLength(0);
+      expect(h.wire.downloads).toHaveLength(0);
+      expect(await h.wakes()).toHaveLength(1);
+    },
+  );
+
+  it("discards staged bytes when the originating chat is cleared during retrieval", async () => {
+    const h = await setup();
+    const id = await h.launch();
+    await h.poll(id);
+    const { remoteId, messageId } = await h.state(id);
+    const bytes = Buffer.from("sample,value\nB,234\n");
+    const filePath = `${h.latestScope()}/B.csv`;
+    h.wire.setArtifact(remoteId!, filePath, bytes);
+    h.wire.complete(remoteId!, { result: cite(filePath, bytes) });
+    const put = h.deps.artifacts.put.bind(h.deps.artifacts);
+    vi.spyOn(h.deps.artifacts, "put").mockImplementationOnce(async (...args) => {
+      const stored = await put(...args);
+      await h.clear();
+      return stored;
+    });
+    await h.poll(id);
+    expect(h.wire.downloads).toEqual([filePath]);
+    expect(await h.artifactRows()).toHaveLength(0);
+    expect(await asSystem(prisma).message.findUnique({ where: { id: messageId! } })).toBeNull();
+    expect(await h.wakes()).toHaveLength(0);
+    expect(await readdir(path.join(artifactDir, "artifacts", h.id))).toEqual([]);
+  });
+
+  it("keeps PR-only work on its existing link with no file lookup or notice", async () => {
+    const h = await setup();
+    const id = await h.launch();
+    await h.poll(id);
+    const { remoteId, messageId } = await h.state(id);
+    h.wire.setArtifact(remoteId!, `${h.latestScope()}/not-in-report.csv`, Buffer.from("isolated"));
+    h.wire.complete(remoteId!, { result: "Opened [PR](https://github.com/example/demo/pull/1)." });
+    await h.poll(id);
+    const blocks = await h.card(messageId!);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      status: "finished",
+      prUrl: "https://github.com/example/demo/pull/1",
+    });
+    expect(blocks[0]).not.toHaveProperty("artifactIssue");
+    expect(h.wire.requests.some(({ path }) => path.includes("/artifacts"))).toBe(false);
+    expect(await h.artifactRows()).toHaveLength(0);
   });
 
   it("recovers an accepted launch whose response was lost without creating a second remote agent", async () => {

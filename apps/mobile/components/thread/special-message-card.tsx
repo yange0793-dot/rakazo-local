@@ -224,8 +224,9 @@ export function SpecialMessageCard(props: SpecialMessageCardProps) {
     const running = special.status === "running";
     const failed = special.status !== "running" && special.status !== "finished";
     const prHref = cloudAgentHttpsUrl(special.prUrl);
-    const href = prHref ?? cloudAgentHttpsUrl(special.url);
-    return (
+    const jobHref = cloudAgentHttpsUrl(special.url);
+    const href = prHref ?? jobHref;
+    const card = (
       <Pressable
         {...actionProps}
         onPress={() => {
@@ -236,7 +237,7 @@ export function SpecialMessageCard(props: SpecialMessageCardProps) {
         accessibilityLabel={`${title}: ${statusLabel}`}
         disabled={!href}
         style={{
-          width: "90%",
+          width: special.artifactIssue ? "100%" : "90%",
           borderRadius: 18,
           backgroundColor: tokens.card,
           paddingHorizontal: 16,
@@ -266,6 +267,31 @@ export function SpecialMessageCard(props: SpecialMessageCardProps) {
           </Text>
         ) : null}
       </Pressable>
+    );
+    if (!special.artifactIssue) return card;
+    return (
+      <View style={{ width: "90%", gap: 6 }}>
+        {card}
+        <Text
+          style={{ color: tokens.mutedForeground, paddingHorizontal: 12, ...typeScale.caption }}
+        >
+          {special.artifactIssue === "unverified"
+            ? t`Could not verify which files belong to this run.`
+            : t`Could not retrieve all files.`}
+          {prHref && jobHref && prHref !== jobHref ? (
+            <>
+              {" "}
+              <Text
+                accessibilityRole="link"
+                style={{ textDecorationLine: "underline" }}
+                onPress={() => Linking.openURL(jobHref).catch(() => undefined)}
+              >
+                {t`Open job`}
+              </Text>
+            </>
+          ) : null}
+        </Text>
+      </View>
     );
   }
   if (special.kind === "child_bot") {
