@@ -1,4 +1,5 @@
-import type { UsageOperationKind } from "@rakazo/adapter-kit";
+import type { UsageOperationKind } from "@rakazo/contracts";
+import { UsageOperationKindSchema } from "@rakazo/contracts";
 
 /** Prices are USD per million tokens. Output includes reasoning; never price it twice. */
 export type EvalPricing = {
@@ -29,14 +30,7 @@ export type UsageMeasurement = {
   costUsd: number | null;
 };
 export type Operation = UsageOperationKind;
-export const OPERATION_KINDS = [
-  "answer",
-  "setup",
-  "retrieval",
-  "subagent",
-  "compaction",
-  "learning",
-] as const satisfies readonly Operation[];
+export const OPERATION_KINDS = UsageOperationKindSchema.options;
 export type MeasuredCall = Partial<UsageMeasurement> & {
   operation?: string;
   id: string;

@@ -29,6 +29,7 @@ export async function hostedModelCreditObserver(
         runId: call.runId,
         provider: call.provider,
         model: call.modelId,
+        ...(call.operationKind ? { operationKind: call.operationKind } : {}),
       }),
     afterCall: (reservationId, usage) => recordModelCreditReceipt(prisma, reservationId, usage),
     onRequestId: async (id, providerRequestId) => {

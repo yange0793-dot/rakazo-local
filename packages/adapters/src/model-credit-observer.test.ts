@@ -43,6 +43,7 @@ describe("hosted model credit gate", () => {
       provider: "test-provider",
       modelId: "test-model",
       runId: "run-1",
+      operationKind: "memory-extraction",
     } as Parameters<ModelCallObserver["beforeCall"]>[0];
     await expect(observer.beforeCall(call)).rejects.toThrow("Not enough model credits");
     expect(reserveModelCredits).toHaveBeenCalledWith({}, "org-1", 0.02, {
@@ -51,6 +52,7 @@ describe("hosted model credit gate", () => {
       runId: "run-1",
       provider: "test-provider",
       model: "test-model",
+      operationKind: "memory-extraction",
     });
   });
 });

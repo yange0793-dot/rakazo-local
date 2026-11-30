@@ -9,6 +9,7 @@ import type {
   PurchaseCardField,
   SandboxKind,
   SemanticFactKind,
+  UsageOperationKind,
   VoiceAccountErrorCode,
 } from "@rakazo/contracts";
 
@@ -733,13 +734,7 @@ export interface AgentUsage {
   } | null;
 }
 
-export type UsageOperationKind =
-  | "answer"
-  | "setup"
-  | "retrieval"
-  | "subagent"
-  | "compaction"
-  | "learning";
+export type { UsageOperationKind } from "@rakazo/contracts";
 
 export interface ModelCallObserver {
   beforeCall(call: {

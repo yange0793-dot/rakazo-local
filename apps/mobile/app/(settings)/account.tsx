@@ -3,6 +3,7 @@ import { useLingui } from "@lingui/react/macro";
 import type { PlanLimits, UsageSummary } from "@rakazo/contracts";
 import { modelCreditsUsd } from "@rakazo/contracts";
 import { accountDisplay, formatTimeUntil } from "@rakazo/core";
+import { usageOperationMessages } from "@rakazo/i18n/usage-operation";
 import type { Href } from "expo-router";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { ComponentProps } from "react";
@@ -35,7 +36,7 @@ type SettingsLink = { title: string; href: Href; icon: Icon };
 /** The settings hub: the account, then shortcuts, settings and admin, each one row deep. */
 export default function Account() {
   const sideInsets = useSideInsets();
-  const { t } = useLingui();
+  const { t, i18n } = useLingui();
   const locale = useUiLocale();
   const router = useRouter();
   const tokens = useMobileTokens();
@@ -174,6 +175,19 @@ export default function Account() {
       })}
     </SettingsGroup>
   ));
+  const usageOperations = usage?.operations?.length ? (
+    <SettingsGroup label={t`Purpose`}>
+      {usage.operations.map((row) => (
+        <SettingsRow
+          key={row.operationKind}
+          accessible
+          title={i18n._(usageOperationMessages[row.operationKind])}
+          detail={t`${ph({ calls: count.format(row.modelCalls) })} calls, ${ph({ tokens: tokenCount(row.totalTokens) })} tokens`}
+          value={cost(row.costUsd) ?? "—"}
+        />
+      ))}
+    </SettingsGroup>
+  ) : null;
   const usageModels = usage?.models?.length ? (
     <SettingsGroup>
       {usage.models.map((row) => (
@@ -229,6 +243,7 @@ export default function Account() {
               {creditsRow}
             </SettingsGroup>
             {planGroups}
+            {usageOperations}
             {usageModels}
           </>
         ) : null}

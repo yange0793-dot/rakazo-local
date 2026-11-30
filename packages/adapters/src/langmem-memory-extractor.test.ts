@@ -722,7 +722,7 @@ describe("runtime memory completion", () => {
         provider: "openai-compatible",
         model: "fixture-model",
         callId: expect.any(String),
-        operationKind: "compaction",
+        operationKind: "memory-extraction",
       });
       expect(receivedContext).toBe(context);
     } finally {

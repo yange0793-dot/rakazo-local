@@ -301,7 +301,7 @@ export function usageReportingFetch(
 }
 
 /** One exclusive bucket per whole model call, including any answer alongside retrieval.
- * Setup, compaction and subagent attribution takes precedence. Only immediately consumed
+ * Explicit purposes other than answer take precedence. Only immediately consumed
  * trailing tool results count; an old search in retained history does not reclassify new work.
  */
 function usageOperationKind(
@@ -572,10 +572,18 @@ export function observedPiStream(
               reservation,
               started
                 ? receipt(
-                    normalized ?? normalizePiUsage(undefined, model, reported),
+                    {
+                      ...(normalized ?? normalizePiUsage(undefined, model, reported)),
+                      operationKind: attribution.operationKind,
+                    },
                     partialMessage,
                   )
-                : { ...normalizePiUsage(undefined, model), costUsd: 0, usageSource: "not-started" },
+                : {
+                    ...normalizePiUsage(undefined, model),
+                    operationKind: attribution.operationKind,
+                    costUsd: 0,
+                    usageSource: "not-started",
+                  },
             );
           } catch {
             /* Already failing. */

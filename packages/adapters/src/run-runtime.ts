@@ -276,7 +276,6 @@ export function createRunRuntime(
                 userId: context.userId,
                 botId: context.botId,
                 operationId: context.operationId,
-                operationKind: "compaction",
               }),
           }),
         }),

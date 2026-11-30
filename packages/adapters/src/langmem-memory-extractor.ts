@@ -586,8 +586,7 @@ export function createRuntimeMemoryCompletion(deps: RuntimeMemoryCompletionDeps)
           () => undefined,
           model.callObserver,
           {
-            // The shared contract has no memory bucket yet; the host records this call.
-            operationKind: "compaction",
+            operationKind: "memory-extraction",
             userId: context.userId,
             runId: `memory-extract:${context.operationId}`,
           },

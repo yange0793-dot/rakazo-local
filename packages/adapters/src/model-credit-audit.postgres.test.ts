@@ -1,4 +1,9 @@
-import type { AgentRuntimeEvent, AgentUsage, ModelUsageLookup } from "@rakazo/adapter-kit";
+import type {
+  AgentRuntimeEvent,
+  AgentUsage,
+  ModelUsageLookup,
+  UsageOperationKind,
+} from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import {
   asSystem,
@@ -30,7 +35,7 @@ dbTests("durable model credit audit", () => {
     await db.prisma.$disconnect();
     await db.pool.end();
   });
-  async function fixture() {
+  async function fixture(operationKind?: UsageOperationKind) {
     const id = `audit-${process.pid}-${crypto.randomUUID()}`;
     const organizationId = `${id}-org`,
       userId = `${id}-user`,
@@ -64,6 +69,7 @@ dbTests("durable model credit audit", () => {
       spaceId,
       provider: "openrouter",
       model: "fixture",
+      operationKind,
     });
     const usage: AgentUsage = {
       inputTokens: 10,
@@ -114,7 +120,7 @@ dbTests("durable model credit audit", () => {
     );
   });
   it("recovers an interrupted stream by its provider generation id", async () => {
-    const f = await fixture();
+    const f = await fixture("memory-extraction");
     await prisma.modelCreditEntry.update({
       where: { callId: f.callId },
       data: { providerRequestId: f.usage.providerRequestId },
@@ -130,6 +136,10 @@ dbTests("durable model credit audit", () => {
     });
     await Promise.all([reconcile(), reconcile()]);
     expect(lookup.lookupUsage).toHaveBeenCalledTimes(1);
+    expect(await prisma.usageRecord.findUnique({ where: { callId: f.callId } })).toMatchObject({
+      operationKind: "memory-extraction",
+      costUsd: 0.25,
+    });
     expect((await creditAccount(prisma, f.organizationId)).balanceMicros).toBe(9_750_000n);
   });
   it("applies a saved receipt over an existing unknown usage row before completing", async () => {

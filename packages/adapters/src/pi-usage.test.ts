@@ -98,6 +98,9 @@ describe("Pi usage accounting", () => {
     { kind: "answer", afterUser: true, expected: "answer" },
     { kind: "subagent", afterUser: false, expected: "subagent" },
     { kind: "setup", afterUser: false, expected: "setup" },
+    { kind: "compaction", afterUser: false, expected: "compaction" },
+    { kind: "learning", afterUser: false, expected: "learning" },
+    { kind: "memory-extraction", afterUser: false, expected: "memory-extraction" },
   ] as const)(
     "attributes history-result consumption to $expected while preserving $kind precedence",
     async ({ kind, afterUser, expected }) => {
@@ -286,7 +289,7 @@ describe("Pi usage accounting", () => {
       expect(normalizePiUsage(undefined, model, fields)).toMatchObject({ costUsd, costSource });
     },
   );
-  it("retains a provider cost receipt when a stream throws after reporting it", async () => {
+  it("retains extraction purpose and provider cost when a stream throws after reporting it", async () => {
     const afterCall = vi.fn();
     const events: AgentRuntimeEvent[] = [];
     const models = {
@@ -314,6 +317,7 @@ describe("Pi usage accounting", () => {
       },
       (event) => events.push(event),
       { beforeCall: () => "reservation", afterCall },
+      { operationKind: "memory-extraction" },
     );
     for await (const _event of stream) {
     }
@@ -324,9 +328,14 @@ describe("Pi usage accounting", () => {
         costUsd: 0.125,
         costSource: "provider-reported",
         providerRequestId: "gen_fixture",
+        operationKind: "memory-extraction",
       }),
     );
-    expect(events[0]).toMatchObject({ costUsd: 0.125, costSource: "provider-reported" });
+    expect(events[0]).toMatchObject({
+      costUsd: 0.125,
+      costSource: "provider-reported",
+      operationKind: "memory-extraction",
+    });
   });
 
   it("settles a thrown provider call before exposing the terminal event", async () => {

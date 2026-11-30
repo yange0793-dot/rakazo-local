@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentUsage, BillingCreditPurchase } from "@rakazo/adapter-kit";
+import type { AgentUsage, BillingCreditPurchase, UsageOperationKind } from "@rakazo/adapter-kit";
 import { MODEL_CREDITS_EXHAUSTED_ERROR } from "@rakazo/core";
 import type { PrismaClient } from "./client.js";
 import type { Prisma } from "./generated/prisma/client.js";
@@ -109,6 +109,7 @@ export async function reserveModelCredits(
     runId?: string;
     provider?: string;
     model?: string;
+    operationKind?: UsageOperationKind;
   },
   now = new Date(),
 ) {
@@ -117,6 +118,7 @@ export async function reserveModelCredits(
   const amountMicros = BigInt(Math.ceil(maxCostUsd * MICROS_PER_DOLLAR));
   const callId = attribution?.callId ?? randomUUID();
   const source = `call:${callId}`;
+  const { operationKind, ...callAttribution } = attribution ?? {};
   return prisma.$transaction(async (tx) => {
     // Piggyback the nullable cap lookup on the account lock we already take. No extra
     // round trip, journal scan, or user lock for the normal uncapped path.
@@ -142,13 +144,14 @@ export async function reserveModelCredits(
     return (
       await tx.modelCreditEntry.create({
         data: {
-          ...attribution,
+          ...callAttribution,
           id: callId,
           callId,
           source,
           organizationId,
           amountMicros: -amountMicros,
           pending: true,
+          ...(operationKind ? { usage: { operationKind } } : {}),
           allocations,
           fundedMicros: allocatedMicros(allocations),
           reconciliationState: "pending",

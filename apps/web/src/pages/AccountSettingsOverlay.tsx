@@ -1,10 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotAvatarSet, UsageSummary } from "@rakazo/contracts";
-import {
-  APP_LOCALE_LABELS,
-  accountDisplay,
-  displayName,
-} from "@rakazo/core";
+import { APP_LOCALE_LABELS, accountDisplay, displayName } from "@rakazo/core";
+import { usageOperationMessages } from "@rakazo/i18n/usage-operation";
 import {
   Button,
   Field,
@@ -46,12 +43,12 @@ import { getActiveUiLocale, setUiLocale } from "../lib/i18n";
 import { localTimezone, sameTimeZone, timezoneOptions } from "../lib/local-timezone";
 import { remoteImagesPreference } from "../lib/remote-images-preference";
 import { responseStreamingPreference } from "../lib/response-streaming";
+import { rpc } from "../lib/rpc";
 import { toolActivityPreference } from "../lib/tool-activity-preference";
 import type { AppearancePreference } from "../lib/ui-appearance";
 import { getUiAppearancePreference, setUiAppearance } from "../lib/ui-appearance";
 import type { UiLocale } from "../lib/ui-locale";
 import { UI_LOCALES } from "../lib/ui-locale";
-import { rpc } from "../lib/rpc";
 
 export type SettingsGeneralProps = {
   email?: string | null;
@@ -477,7 +474,28 @@ export function UsageSettingsPanel({
   const number = (value: number | null | undefined) => (value == null ? "—" : count.format(value));
   const cost = (value: number | null | undefined) =>
     value == null ? "—" : value > 0 && value < 0.01 ? `<${usd.format(0.01)}` : usd.format(value);
-  const models = usage?.models ?? [];
+  const breakdowns = [
+    {
+      key: "purpose",
+      label: t`Purpose`,
+      rows: usage?.operations?.map((row) => ({
+        ...row,
+        key: row.operationKind,
+        title: i18n._(usageOperationMessages[row.operationKind]),
+        description: null,
+      })),
+    },
+    {
+      key: "model",
+      label: t`Model`,
+      rows: usage?.models?.map((row) => ({
+        ...row,
+        key: `${row.provider}:${row.model}`,
+        title: row.model,
+        description: row.provider,
+      })),
+    },
+  ];
   return (
     <div ref={panelRef} tabIndex={-1} data-testid="usage-settings" className="outline-none">
       {usage ? (
@@ -496,51 +514,53 @@ export function UsageSettingsPanel({
           ))}
         </dl>
       ) : null}
-      {models.length > 0 ? (
-        <div className="mt-4 rounded-xl border border-border px-2">
-          <Table className="text-body">
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  <Trans>Model</Trans>
-                </TableHead>
-                <TableHead className="text-right text-muted-foreground">
-                  <Trans>Calls</Trans>
-                </TableHead>
-                <TableHead className="text-right text-muted-foreground">
-                  <Trans>Input</Trans>
-                </TableHead>
-                <TableHead className="text-right text-muted-foreground">
-                  <Trans>Output</Trans>
-                </TableHead>
-                <TableHead className="text-right text-muted-foreground">
-                  <Trans>Cost</Trans>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {models.map((row) => (
-                <TableRow key={`${row.provider}:${row.model}`} className="hover:bg-transparent">
-                  <TableCell>
-                    <div className="text-foreground">{row.model}</div>
-                    <div className="text-label text-muted-foreground">{row.provider}</div>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {number(row.modelCalls)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {number(row.inputTokens)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {number(row.outputTokens)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{cost(row.costUsd)}</TableCell>
+      {breakdowns.map(({ key, label, rows }) =>
+        rows?.length ? (
+          <div key={key} className="mt-4 rounded-xl border border-border px-2">
+            <Table aria-label={label} className="text-body">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">{label}</TableHead>
+                  <TableHead className="text-right text-muted-foreground">
+                    <Trans>Calls</Trans>
+                  </TableHead>
+                  <TableHead className="text-right text-muted-foreground">
+                    <Trans>Input</Trans>
+                  </TableHead>
+                  <TableHead className="text-right text-muted-foreground">
+                    <Trans>Output</Trans>
+                  </TableHead>
+                  <TableHead className="text-right text-muted-foreground">
+                    <Trans>Cost</Trans>
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      ) : null}
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow key={row.key} className="hover:bg-transparent">
+                    <TableCell>
+                      <div className="whitespace-normal text-foreground">{row.title}</div>
+                      {row.description ? (
+                        <div className="text-label text-muted-foreground">{row.description}</div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {number(row.modelCalls)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {number(row.inputTokens)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {number(row.outputTokens)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{cost(row.costUsd)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null,
+      )}
     </div>
   );
 }

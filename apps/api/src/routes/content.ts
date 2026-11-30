@@ -1,7 +1,6 @@
 import { ORPCError } from "@orpc/server";
-import type { UsageOperationKind } from "@rakazo/adapter-kit";
 import { planLimitsReader, readMemberPlanLimits, resolveBotWorkspacePath } from "@rakazo/adapters";
-import type { ExportManifest } from "@rakazo/contracts";
+import type { ExportManifest, UsageOperationKind } from "@rakazo/contracts";
 import { attachmentMaxBytes, resolveBotAvatarSet } from "@rakazo/contracts";
 import { AttachmentValidationError } from "@rakazo/core";
 import { IsolationError, LISTED_ARTIFACT, parseComputerMode } from "@rakazo/db";
@@ -161,7 +160,7 @@ export function contentRoutes(ctx: RouterContext) {
           costUsd: true,
         } as const;
         const counts = { _all: true, ...sums } as const;
-        const [result, modelGroups, runGroups] = await Promise.all([
+        const [result, modelGroups, runGroups, operationGroups] = await Promise.all([
           deps.prisma.usageRecord.aggregate({ where, _sum: sums, _count: counts }),
           deps.prisma.usageRecord.groupBy({
             by: ["provider", "model"],
@@ -170,6 +169,13 @@ export function contentRoutes(ctx: RouterContext) {
             _count: counts,
           }),
           deps.prisma.usageRecord.groupBy({ by: ["runId", "parentRunId"], where }),
+          deps.prisma.usageRecord.groupBy({
+            by: ["operationKind"],
+            where,
+            _sum: sums,
+            _count: counts,
+            orderBy: { operationKind: "asc" },
+          }),
         ]);
         const runs = new Set(runGroups.map((row) => row.parentRunId ?? row.runId).filter(Boolean))
           .size;
@@ -191,6 +197,10 @@ export function contentRoutes(ctx: RouterContext) {
         return {
           ...completeSums(result),
           runs,
+          operations: operationGroups.map((group) => ({
+            operationKind: group.operationKind as UsageOperationKind,
+            ...completeSums(group),
+          })),
           models: modelGroups
             .map((group) => ({
               provider: group.provider,

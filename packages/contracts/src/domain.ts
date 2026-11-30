@@ -1156,6 +1156,17 @@ export const ArtifactWithContentSchema = ArtifactSchema.extend({
 });
 export type ArtifactWithContent = z.infer<typeof ArtifactWithContentSchema>;
 
+export const UsageOperationKindSchema = z.enum([
+  "answer",
+  "setup",
+  "retrieval",
+  "subagent",
+  "compaction",
+  "memory-extraction",
+  "learning",
+]);
+export type UsageOperationKind = z.infer<typeof UsageOperationKindSchema>;
+
 export const UsageRecordSchema = z.object({
   id: Id,
   botId: Id.nullable(),
@@ -1175,9 +1186,7 @@ export const UsageRecordSchema = z.object({
   usageSource: z.string().nullable().optional(),
   callId: z.string().nullable().optional(),
   operationId: z.string().nullable().optional(),
-  operationKind: z
-    .enum(["answer", "setup", "retrieval", "subagent", "compaction", "learning"])
-    .optional(),
+  operationKind: UsageOperationKindSchema.optional(),
   parentRunId: z.string().nullable().optional(),
   agentId: z.string().nullable().optional(),
   createdAt: z.string(),
@@ -1191,10 +1200,14 @@ const UsageTotalsSchema = z.object({
   costUsd: z.number().nullable().optional(),
   modelCalls: z.number().optional(),
 });
+const UsageBreakdownSchema = UsageTotalsSchema.required();
 export const UsageSummarySchema = UsageTotalsSchema.extend({
   runs: z.number(),
   models: z
-    .array(UsageTotalsSchema.required().extend({ provider: z.string(), model: z.string() }))
+    .array(UsageBreakdownSchema.extend({ provider: z.string(), model: z.string() }))
+    .optional(),
+  operations: z
+    .array(UsageBreakdownSchema.extend({ operationKind: UsageOperationKindSchema }))
     .optional(),
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;

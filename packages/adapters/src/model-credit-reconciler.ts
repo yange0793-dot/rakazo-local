@@ -128,7 +128,12 @@ export function createModelCreditReconciler(deps: {
           try {
             if (!call.callId || !call.userId || !call.spaceId || !call.provider || !call.model)
               throw new Error("Legacy reservation requires manual attribution");
-            let usage = call.usage as unknown as AgentUsage | null;
+            const recorded = call.usage as unknown as
+              | AgentUsage
+              | Pick<AgentUsage, "operationKind">
+              | null;
+            // A reservation carries the purpose even if the producer never wrote its receipt.
+            let usage = recorded && "inputTokens" in recorded ? recorded : null;
             let reconciled = false;
             const canLookUp = lookup?.provider === call.provider && !!call.providerRequestId;
             if (canLookUp) {
@@ -204,7 +209,7 @@ export function createModelCreditReconciler(deps: {
                   spaceId: call.spaceId,
                   runId: call.runId ?? undefined,
                   operationId: call.runId ?? call.callId,
-                  operationKind: usage.operationKind ?? "answer",
+                  operationKind: recorded?.operationKind ?? usage.operationKind ?? "answer",
                 },
                 true,
               );

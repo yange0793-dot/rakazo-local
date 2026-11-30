@@ -188,6 +188,7 @@ export function emptyTrial(caseId: string, trial: number): TrialResult {
       retrieval: null,
       subagent: null,
       compaction: null,
+      "memory-extraction": null,
       learning: null,
     },
     trace: [],

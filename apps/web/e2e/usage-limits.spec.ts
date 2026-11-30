@@ -1,6 +1,6 @@
 import type { Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { BillingStatus, PlanLimits } from "@rakazo/contracts";
+import type { BillingStatus, PlanLimits, UsageSummary } from "@rakazo/contracts";
 import {
   captureScreenshot,
   completeOnboarding,
@@ -33,13 +33,47 @@ const plans: PlanLimits[] = [
 ];
 
 // A full history, so the screenshot shows the breakdown under the allowances.
-const summary = {
+const summary: UsageSummary = {
   runs: 42,
   inputTokens: 910_000,
   outputTokens: 86_000,
   totalTokens: 996_000,
   costUsd: 4.2,
   modelCalls: 180,
+  operations: [
+    {
+      operationKind: "answer",
+      inputTokens: 860_000,
+      outputTokens: 80_000,
+      totalTokens: 940_000,
+      costUsd: 3.8,
+      modelCalls: 164,
+    },
+    {
+      operationKind: "compaction",
+      inputTokens: 10_000,
+      outputTokens: 2_000,
+      totalTokens: 12_000,
+      costUsd: 0.08,
+      modelCalls: 3,
+    },
+    {
+      operationKind: "learning",
+      inputTokens: 8_000,
+      outputTokens: 2_000,
+      totalTokens: 10_000,
+      costUsd: 0.07,
+      modelCalls: 4,
+    },
+    {
+      operationKind: "memory-extraction",
+      inputTokens: 32_000,
+      outputTokens: 2_000,
+      totalTokens: 34_000,
+      costUsd: 0.25,
+      modelCalls: 9,
+    },
+  ],
   models: [
     {
       provider: "subscription",
@@ -107,6 +141,17 @@ test("account menu and Usage show allowances and credits only when present", asy
   );
   await expect(cards.nth(1)).toContainText("work@example.com");
   await expect(settings.getByTestId("credit-balance")).toHaveCount(0);
+  const purposes = settings.getByRole("table", { name: "Purpose" });
+  const extraction = purposes.getByRole("row", { name: /Memory extraction/ });
+  await expect(extraction.getByRole("cell")).toHaveText([
+    "Memory extraction",
+    "9",
+    "32,000",
+    "2,000",
+    "$0.25",
+  ]);
+  await expect(purposes.getByRole("row", { name: /Compaction/ })).toBeVisible();
+  await expect(purposes.getByRole("row", { name: /Learning/ })).toBeVisible();
   await expect(settings.getByText("example-large")).toBeVisible();
   await captureScreenshot(page, testInfo, "usage-limits-settings");
 

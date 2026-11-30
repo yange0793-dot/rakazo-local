@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./run-error": "./src/run-error.ts",
+    "./usage-operation": "./src/usage-operation.ts",
     "./locales/*": "./locales/*"
   },
   "scripts": {
