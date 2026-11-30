@@ -145,14 +145,33 @@ export async function browserSnapshotFromTool(
 ) {
   const query = typeof args.query === "string" ? args.query.trim().slice(0, MAX_QUERY) : "";
   const pageId = typeof args.pageId === "string" ? args.pageId.trim() : undefined;
-  if (pageId && !browser.describe().capabilities.pageSelection)
+  const capabilities = browser.describe().capabilities;
+  if (pageId && !capabilities.pageSelection)
     return refusedInput("This browser does not support page selection.");
+  const expectedPrompt =
+    typeof args.expectedPrompt === "string" ? args.expectedPrompt.trim() : undefined;
+  const offset = args.offset;
+  if (args.view === "reply") {
+    if (!capabilities.replyRead) return refusedInput("This browser has no reply view.");
+    if (!expectedPrompt || query)
+      return refusedInput("For the reply view, pass the exact submitted prompt and omit query.");
+    if (
+      offset !== undefined &&
+      !(typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0)
+    )
+      return refusedInput("Use the nextOffset returned by the reply view.");
+  } else if (args.view !== undefined || args.expectedPrompt !== undefined || offset !== undefined) {
+    return refusedInput('Use view:"reply" for a conversation prompt or reply offset.');
+  }
   try {
     const result = await browser.snapshot(
       computer,
       {
         ...(query ? { query } : {}),
         ...(pageId ? { pageId } : {}),
+        ...(args.view === "reply"
+          ? { view: "reply", expectedPrompt, ...(typeof offset === "number" ? { offset } : {}) }
+          : {}),
         downloads: options.downloads?.folder,
         signal: context.signal,
       },

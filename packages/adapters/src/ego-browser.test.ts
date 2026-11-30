@@ -125,6 +125,7 @@ describe("ego browser provider", () => {
       capabilities: {
         page: true,
         refs: true,
+        replyRead: true,
         keyless: true,
         requiresGraphicalComputer: false,
         requiresActionApproval: true,
@@ -561,6 +562,7 @@ type FixtureCall = { method: string; args: unknown[] };
 function fixturePage(
   options: {
     label?: string;
+    spaceId?: number;
     targetId?: string | null;
     url?: string;
     snapshotText?: () => string;
@@ -583,7 +585,7 @@ function fixturePage(
   return {
     label: options.label ?? "p1",
     targetId: options.targetId ?? "target-1",
-    spaceId: 7,
+    spaceId: options.spaceId ?? 7,
     calls,
     downloads,
     stats,
@@ -601,11 +603,6 @@ function fixturePage(
     },
     async title() {
       return "Signup";
-    },
-    async screenshot(options?: { path?: string }) {
-      calls.push({ method: "screenshot", args: [options] });
-      if (!options?.path) throw new Error("Screenshot path is required");
-      await writeFile(options.path, "png");
     },
     async snapshot(snapshotOptions?: unknown) {
       calls.push({ method: "snapshot", args: [snapshotOptions] });
@@ -654,6 +651,7 @@ function fixturePage(
       loaderId++;
     },
     async cdp(method: string, params?: { expression?: string }) {
+      calls.push({ method, args: [] });
       if (method === "Page.getFrameTree") {
         return { frameTree: { frame: { id: "frame-1", loaderId: String(loaderId), url } } };
       }
@@ -706,10 +704,10 @@ function fixturePage(
   };
 }
 
-function fixtureTask(pages: ReturnType<typeof fixturePage>[]) {
+function fixtureTask(pages: ReturnType<typeof fixturePage>[], spaceId = 7) {
   let returned: ReturnType<typeof fixturePage> | undefined;
   return {
-    spaceId: 7,
+    spaceId,
     ownership: "agent",
     handoffs: 0,
     takeovers: 0,
@@ -803,6 +801,302 @@ function executingRunner(
   return { run, seen, results };
 }
 
+const GEMINI_URL = "https://gemini.google.com/app/conversation";
+const REPLY_REQUEST = { view: "reply", expectedPrompt: "Find the sources" } as const;
+
+function geminiTurn(prompt: string, body?: string) {
+  return `<div class="conversation-container">
+    <user-query><user-query-content><div class="query-text"><p>${prompt}</p></div></user-query-content></user-query>
+    ${body === undefined ? "" : `<model-response><message-content><div class="markdown">${body}</div></message-content></model-response>`}
+  </div>`;
+}
+
+function geminiPage(
+  html = geminiTurn(REPLY_REQUEST.expectedPrompt, "Answer"),
+  options: { label?: string; spaceId?: number; url?: string } = {},
+) {
+  const url = options.url ?? GEMINI_URL;
+  const document = new JSDOM(html, { url, runScripts: "outside-only" });
+  return { page: fixturePage({ ...options, url, document }), document: document.window.document };
+}
+
+describe("ego browser reply view", () => {
+  it("reads only the latest matched reply body and its visible HTTP(S) sources", async () => {
+    const older = geminiTurn("Earlier question", '<a href="/older">Earlier answer</a>');
+    const latest = geminiTurn(
+      "Find the&nbsp; sources",
+      `<p>Answer <strong>body</strong> with <a href="https://example.test/source">source</a>.</p>
+      <p>Second paragraph.</p><pre><code>line one
+  indented line</code></pre>
+      <div hidden>Hidden text <a href="/hidden">Hidden link</a></div>
+      <div style="display:none">CSS hidden</div><span style="visibility:hidden">Invisible</span>
+      <div style="opacity:0">Transparent <a href="/transparent">hidden link</a></div>
+      <details><summary>Details</summary><p>Collapsed details <a href="/collapsed">hidden link</a></p></details>
+      <script type="application/json">{"private":"hidden payload"}</script>
+      <button>Copy code</button>`,
+    ).replace(
+      "</model-response>",
+      `<model-thoughts><message-content><div class="markdown"><a href="/thoughts">Thinking</a></div></message-content></model-thoughts>
+      <sources-list><a href="/source-two">Other source</a>
+      <a href="https://example.test/source">Duplicate</a>
+      <a href="javascript:alert(1)">Script</a><a href="mailto:a@example.test">Mail</a>
+      <a href="https://user:secret@example.test">Credentials</a>
+      <a href="https://app.example.test/private">Blocked origin</a></sources-list></model-response>`,
+    );
+    const sidebar = `<aside>${"Long history ".repeat(2000)}${geminiTurn(
+      "Find the sources",
+      '<a href="/sidebar">Sidebar answer</a>',
+    )}</aside>`;
+    const { page } = geminiPage(`<main>${older}${latest}</main>${sidebar}`);
+    const { run } = executingRunner(fixtureTask([page]));
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: ["https://app.example.test"] });
+    await browser.snapshot(computer, {}, context);
+    page.calls.length = 0;
+
+    const snapshot = await browser.snapshot(computer, REPLY_REQUEST, context);
+    expect(snapshot).toMatchObject({
+      pageId: "7:p1",
+      url: GEMINI_URL,
+      tree: "",
+      elements: [],
+      reply: {
+        status: "ready",
+        text: "Answer body with source.\nSecond paragraph.\nline one\n  indented line\nDetails",
+        links: [
+          { text: "source", url: "https://example.test/source" },
+          { text: "Other source", url: "https://gemini.google.com/source-two" },
+        ],
+      },
+    });
+    expect(snapshot.reply?.nextOffset).toBeUndefined();
+    expect(snapshot.pages).toBeUndefined();
+    expect(page.calls.map(({ method }) => method)).toEqual([
+      "info",
+      "Page.getFrameTree",
+      "Page.createIsolatedWorld",
+      "Runtime.evaluate",
+      "Page.getFrameTree",
+    ]);
+  });
+
+  it("returns no old or partial reply while the newest turn has not completed", async () => {
+    const prompt = REPLY_REQUEST.expectedPrompt;
+    const earlier = geminiTurn(prompt, "Old answer to the exact same prompt");
+    const { page, document } = geminiPage();
+    const { run } = executingRunner(fixtureTask([page]));
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    await browser.snapshot(computer, {}, context);
+
+    for (const latest of [
+      geminiTurn("A newer different question", "Its answer"),
+      geminiTurn(`${prompt} and more`, "Its answer"),
+      geminiTurn(prompt),
+      `${geminiTurn(prompt)}<div class="conversation-container"><model-response><message-content><div class="markdown">An orphaned reply</div></message-content></model-response></div>`,
+      geminiTurn(prompt, "<span hidden>Not visible yet</span>"),
+      `${geminiTurn(prompt, "Still streaming")}<button aria-label="Stop response">Stop</button>`,
+      geminiTurn(prompt, '<span aria-busy="true">Still streaming</span>'),
+    ]) {
+      document.body.innerHTML = earlier + latest;
+      const result = await browser.snapshot(computer, REPLY_REQUEST, context);
+      expect(result.reply).toEqual({ status: "pending" });
+      expect(result.error).toBeUndefined();
+    }
+    document.body.innerHTML =
+      earlier +
+      geminiTurn(prompt, "Newest answer") +
+      '<button hidden aria-label="Stop response">Hidden stop control</button>';
+    expect((await browser.snapshot(computer, REPLY_REQUEST, context)).reply).toEqual({
+      status: "ready",
+      text: "Newest answer",
+    });
+  });
+
+  it("paginates escaped text and long source URLs under a single 12000-character JSON limit", async () => {
+    const body = '🧪"\\'.repeat(4200);
+    const urls = Array.from(
+      { length: 9 },
+      (_, index) => `https://example.test/${index}/${"x".repeat(3600)}`,
+    );
+    const links = urls.map((url, index) => `<a href="${url}">Source ${index}</a>`).join("");
+    const { page } = geminiPage(
+      geminiTurn(REPLY_REQUEST.expectedPrompt, `<pre>${body}</pre>`).replace(
+        "</model-response>",
+        `<sources-list>${links}<a href="https://example.test/${"x".repeat(15000)}">Oversized</a></sources-list></model-response>`,
+      ),
+    );
+    const { run } = executingRunner(fixtureTask([page]));
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    await browser.snapshot(computer, {}, context);
+    let fullText = "";
+    const fullLinks = [];
+    let offset: number | undefined;
+    for (let chunk = 0; chunk < 12; chunk++) {
+      const result = await browser.snapshot(
+        computer,
+        { ...REPLY_REQUEST, pageId: "7:p1", offset },
+        context,
+      );
+      expect(result.pageId).toBe("7:p1");
+      expect(JSON.stringify(result).length).toBeLessThanOrEqual(12_000);
+      const reply = result.reply;
+      expect(reply?.status).toBe("ready");
+      if (reply?.text) {
+        expect(reply.text).not.toMatch(/[\uD800-\uDFFF]/u);
+        fullText += reply.text;
+      }
+      fullLinks.push(...(reply?.links ?? []));
+      if (reply?.nextOffset === undefined) {
+        offset = undefined;
+        break;
+      }
+      expect(reply.nextOffset).toBeGreaterThan(offset ?? 0);
+      offset = reply.nextOffset;
+    }
+    expect(offset).toBeUndefined();
+    expect(fullText).toBe(body);
+    expect(fullLinks).toEqual(urls.map((url, index) => ({ text: `Source ${index}`, url })));
+  });
+
+  it("requires a bound page and does not switch or recreate a lost tab or session", async () => {
+    const first = geminiPage(geminiTurn(REPLY_REQUEST.expectedPrompt, "Wrong tab")).page;
+    const { page } = geminiPage(undefined, { label: "p3" });
+    const pages = [first, page];
+    const task = fixtureTask(pages);
+    const options = { expired: false };
+    const { run, seen } = executingRunner(task, options);
+    const original = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    const unbound = await original.snapshot(
+      computer,
+      { ...REPLY_REQUEST, pageId: "7:p3" },
+      context,
+    );
+    expect(unbound).toMatchObject({ error: expect.stringContaining("bound browser page") });
+    expect(unbound.fallback).toBeUndefined();
+    expect(seen).toHaveLength(0);
+
+    await original.snapshot(computer, { pageId: "7:p3" }, context);
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    const restoredComputer = { ...computer, id: computer.providerRef! };
+    browser.restore(restoredComputer, original.checkpoint(computer, context), context);
+    pages.reverse();
+    page.calls.length = 0;
+    expect(await browser.snapshot(restoredComputer, REPLY_REQUEST, context)).toMatchObject({
+      pageId: "7:p3",
+      reply: { status: "ready", text: "Answer" },
+    });
+    expect(
+      await browser.snapshot(restoredComputer, { ...REPLY_REQUEST, pageId: "7:p1" }, context),
+    ).toMatchObject({ error: expect.stringContaining("bound browser page") });
+    const checkpoint = browser.checkpoint(restoredComputer, context);
+    pages.shift();
+    expect(await browser.snapshot(restoredComputer, REPLY_REQUEST, context)).toMatchObject({
+      error: expect.stringContaining("selected page is no longer available"),
+    });
+    options.expired = true;
+    browser.restore(restoredComputer, checkpoint, context);
+    expect(await browser.snapshot(restoredComputer, REPLY_REQUEST, context)).toMatchObject({
+      error: expect.stringContaining("session has expired"),
+    });
+    expect(pages).toEqual([first]);
+    expect(first.calls).toEqual([]);
+  });
+
+  it("keeps two bots on one desktop in separate TaskSpaces even for identical prompts", async () => {
+    const otherBot = { ...context, botId: "bot-2" };
+    const one = geminiPage(geminiTurn(REPLY_REQUEST.expectedPrompt, "Answer for bot one")).page;
+    const two = geminiPage(geminiTurn(REPLY_REQUEST.expectedPrompt, "Answer for bot two"), {
+      spaceId: 8,
+    }).page;
+    const bindingOrder = [fixtureTask([one]), fixtureTask([two], 8)];
+    const spaces = new Map<string, ReturnType<typeof fixtureTask>>();
+    const run: EgoRunner = async (invocation) => {
+      const { spaceName, view } = JSON.parse(await readFile(invocation.inputPath, "utf8"));
+      const task = spaces.get(spaceName) ?? (view !== "reply" ? bindingOrder.shift() : undefined);
+      if (!task) throw new Error("Unexpected cross-bot session");
+      spaces.set(spaceName, task);
+      await executeHelper(invocation, task);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    await browser.snapshot(computer, {}, context);
+    const otherUnbound = await browser.snapshot(computer, REPLY_REQUEST, otherBot);
+    expect(otherUnbound.error).toContain("currently bound browser page");
+    const checkpoint = browser.checkpoint(computer, context);
+    browser.restore(computer, checkpoint, otherBot);
+    expect(browser.checkpoint(computer, otherBot)).toBeNull();
+
+    await browser.snapshot(computer, {}, otherBot);
+    expect(spaces.size).toBe(2);
+    expect(await browser.snapshot(computer, REPLY_REQUEST, otherBot)).toMatchObject({
+      pageId: "8:p1",
+      reply: { status: "ready", text: "Answer for bot two" },
+    });
+    expect(await browser.snapshot(computer, REPLY_REQUEST, context)).toMatchObject({
+      pageId: "7:p1",
+      reply: { status: "ready", text: "Answer for bot one" },
+    });
+    expect(
+      await browser.snapshot(computer, { ...REPLY_REQUEST, pageId: "8:p1" }, context),
+    ).toMatchObject({ error: expect.stringContaining("currently bound browser page") });
+    expect(one.stats.clicks + two.stats.clicks).toBe(0);
+  });
+
+  it.each(["reload", "blocked-origin", "takeover"] as const)(
+    "discards text if %s happens during the read",
+    async (change) => {
+      const { page } = geminiPage();
+      const task = fixtureTask([page]);
+      const { run } = executingRunner(task);
+      const browser = new EgoBrowserProvider({ run, blockedOrigins: ["https://app.example.test"] });
+      await browser.snapshot(computer, {}, context);
+      const cdp = page.cdp;
+      page.cdp = async (method, params) => {
+        const result = await cdp(method, params);
+        if (method === "Runtime.evaluate") {
+          if (change === "reload") page.setUrl(GEMINI_URL);
+          if (change === "blocked-origin") page.setUrl("https://app.example.test");
+          if (change === "takeover") task.ownership = "agentDelegatedToUser";
+        }
+        return result;
+      };
+      const result = await browser.snapshot(computer, REPLY_REQUEST, context);
+      if (change === "reload") expect(result.reply).toEqual({ status: "pending" });
+      else {
+        expect(result.reply).toBeUndefined();
+        expect(result.fallback).toBeUndefined();
+        expect(result.error).toContain(
+          change === "takeover" ? "Return control" : "Blocked by policy",
+        );
+      }
+      expect(task.takeovers).toBe(0);
+    },
+  );
+
+  it("does not evaluate on other hosts, a blocked origin, or while handed off", async () => {
+    const { page } = geminiPage(undefined, { url: "https://example.test/" });
+    const task = fixtureTask([page]);
+    const { run, seen } = executingRunner(task);
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: ["https://app.example.test"] });
+    await browser.snapshot(computer, {}, context);
+    const unsupported = await browser.snapshot(computer, REPLY_REQUEST, context);
+    expect(unsupported.error).toContain("Inspect the same tab");
+    expect(unsupported.reply).toBeUndefined();
+    expect(unsupported.fallback).toBeUndefined();
+    page.setUrl("https://app.example.test");
+    expect((await browser.snapshot(computer, REPLY_REQUEST, context)).error).toContain(
+      "Blocked by policy",
+    );
+    await browser.control(computer, { action: "hand_off" }, context);
+    const before = seen.length;
+    expect((await browser.snapshot(computer, REPLY_REQUEST, context)).error).toContain(
+      "Return browser control",
+    );
+    expect(seen).toHaveLength(before);
+    expect(page.calls.some(({ method }) => method === "Runtime.evaluate")).toBe(false);
+    expect(task.takeovers).toBe(0);
+  });
+});
+
 describe("ego browser helper execution", () => {
   it("finds and acts on a queried field beyond the displayed snapshot limit", async () => {
     const page = fixturePage({
@@ -823,89 +1117,6 @@ describe("ego browser helper execution", () => {
       method: "fill",
       args: ["@90", "draft", { clearFirst: true }],
     });
-  });
-
-  it("reads a frame only from the bound Gemini page", async () => {
-    const page = fixturePage({ url: "https://gemini.google.com/app" });
-    const task = fixtureTask([page]);
-    const { run, seen, results } = executingRunner(task);
-    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
-    await browser.snapshot(computer, {}, context);
-
-    const frame = await browser.readFrame(computer, "7:p1", context);
-    expect(frame, results.at(-1)).not.toBeNull();
-    expect(Buffer.from(frame!).toString()).toBe("png");
-    expect(page.calls).toContainEqual({
-      method: "screenshot",
-      args: [{ path: expect.stringMatching(/result\.json\.png$/) }],
-    });
-    expect(await browser.readFrame(computer, "7:p2", context)).toBeNull();
-    expect(seen).toHaveLength(2);
-  });
-
-  it("does not capture a page outside Gemini", async () => {
-    const page = fixturePage({ url: "https://example.test/" });
-    const task = fixtureTask([page]);
-    const { run } = executingRunner(task);
-    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
-    await browser.snapshot(computer, {}, context);
-
-    expect(await browser.readFrame(computer, "7:p1", context)).toBeNull();
-    expect(page.calls.some((call) => call.method === "screenshot")).toBe(false);
-  });
-
-  it.each(["https://example.test/", "https://gemini.google.com/app"])(
-    "discards a frame when the document changes during capture to %s",
-    async (nextUrl) => {
-      const page = fixturePage({ url: "https://gemini.google.com/app" });
-      const screenshot = page.screenshot;
-      page.screenshot = async (options) => {
-        page.setUrl(nextUrl);
-        await screenshot(options);
-      };
-      const { run } = executingRunner(fixtureTask([page]));
-      const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
-      await browser.snapshot(computer, {}, context);
-
-      expect(await browser.readFrame(computer, "7:p1", context)).toBeNull();
-      expect(page.calls).toContainEqual({
-        method: "screenshot",
-        args: [{ path: expect.stringMatching(/result\.json\.png$/) }],
-      });
-    },
-  );
-
-  it("reads the restored session's selected page without a fixed page id", async () => {
-    const page = fixturePage({ url: "https://gemini.google.com/app", label: "p3" });
-    const task = fixtureTask([page]);
-    const { run } = executingRunner(task);
-    const original = new EgoBrowserProvider({ run, blockedOrigins: [] });
-    await original.snapshot(computer, {}, context);
-    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
-    const restoredComputer = { ...computer, id: computer.providerRef! };
-    browser.restore(restoredComputer, original.checkpoint(computer, context), context);
-
-    const frame = await browser.readFrame(restoredComputer, undefined, context);
-    expect(Buffer.from(frame!).toString()).toBe("png");
-  });
-
-  it("does not create a browser space when a saved frame session has expired", async () => {
-    const page = fixturePage({ url: "https://gemini.google.com/app" });
-    const task = fixtureTask([page]);
-    const original = new EgoBrowserProvider({
-      run: executingRunner(task).run,
-      blockedOrigins: [],
-    });
-    await original.snapshot(computer, {}, context);
-    page.calls.length = 0;
-    const browser = new EgoBrowserProvider({
-      run: executingRunner(task, { expired: true }).run,
-      blockedOrigins: [],
-    });
-    browser.restore(computer, original.checkpoint(computer, context), context);
-
-    expect(await browser.readFrame(computer, undefined, context)).toBeNull();
-    expect(page.calls).toEqual([]);
   });
 
   it("binds a snapshot to the URL settled during navigation", async () => {

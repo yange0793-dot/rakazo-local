@@ -1640,9 +1640,11 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
           pageBrowserAllowed && browserCapabilities.requiresActionApproval
             ? "Page actions follow the user's Ask/Auto/Never approval policy. Purchases keep their explicit confirmation requirement. A rejected action stays rejected; do not switch to the shell or another tool to bypass it."
             : undefined;
-        const livePageInstruction =
-          pageBrowserAllowed && browser.readFrame && !disabledBuiltinTools.has("save_page")
-            ? 'To open Gemini inside Rakazo Pages, navigate to https://gemini.google.com/app with browser_navigate, confirm the tab with browser_snapshot, then use save_page to create a private page titled exactly "Gemini" (or update your existing Gemini page). Minimal source is `export default function App(){return <Page title="Gemini" />}`. The app displays the live browser tab in that page. The view is read-only; browser actions run through the browser tools. A browser navigation alone does not create a Rakazo page. Do not navigate to Rakazo itself for this task. Link the saved page in your reply.'
+        const browserReplyInstruction =
+          pageBrowserAllowed &&
+          browserCapabilities.replyRead &&
+          !disabledBuiltinTools.has("browser_snapshot")
+            ? 'Work in this bot’s own browser tab. After submitting a question on a web chat, use browser_snapshot with view:"reply", its exact expectedPrompt and the returned pageId. While pending, read again on that tab without resending; follow each nextOffset. Return the answer and its source links in this conversation. Do not mirror the tab into Pages or switch browser sessions to read it. Share the original conversation URL when the user wants to see it.'
             : undefined;
         const computerInstruction = [
           "Use the computer only when the task needs files, commands, a browser, or an installed application. Answer directly from the conversation when sufficient; use connected tools for app data. A website with no connected app is still yours to use in the computer's browser, now and in scheduled routines, so a missing connection alone is never a reason to decline. Do not inspect the computer just to prepare for an unrelated task. If what you are about to buy, send or submit differs from what the user confirmed, such as a changed item or total, show the difference and confirm again first.",
@@ -1653,7 +1655,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
               : baseComputerInstruction,
           hostBrowserInstruction,
           browserApprovalInstruction,
-          livePageInstruction,
+          browserReplyInstruction,
           diskNoteInstruction(storedComputer),
         ]
           .filter(Boolean)

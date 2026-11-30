@@ -112,6 +112,67 @@ describe("browser tools", () => {
     expect(snapshot).not.toHaveBeenCalled();
   });
 
+  it("reads a reply in the bot's bound tab without replaying an action", async () => {
+    const browser: BrowserProvider = new FakeBrowserProvider();
+    const descriptor = browser.describe();
+    vi.spyOn(browser, "describe").mockReturnValue({
+      ...descriptor,
+      capabilities: { ...descriptor.capabilities, pageSelection: true, replyRead: true },
+    });
+    const page = { url: "https://example.test/chat", title: "Chat", tree: "", elements: [] };
+    const snapshot = vi
+      .spyOn(browser, "snapshot")
+      .mockResolvedValueOnce({ ...page, reply: { status: "pending" } })
+      .mockResolvedValueOnce({ ...page, reply: { status: "ready", text: "A", nextOffset: 1 } })
+      .mockResolvedValueOnce({ ...page, reply: { status: "ready", text: "B" } });
+    const act = vi.spyOn(browser, "act");
+    const navigate = vi.spyOn(browser, "navigate");
+    const read = { view: "reply", expectedPrompt: "What changed?", pageId: "7:p1" };
+    expect(await browserSnapshotFromTool(browser, computer, context, read)).toMatchObject({
+      reply: { status: "pending" },
+    });
+    expect(await browserSnapshotFromTool(browser, computer, context, read)).toMatchObject({
+      reply: { text: "A", nextOffset: 1 },
+    });
+    expect(
+      await browserSnapshotFromTool(browser, computer, context, { ...read, offset: 1 }),
+    ).toMatchObject({
+      reply: { text: "B" },
+    });
+    expect(snapshot).toHaveBeenLastCalledWith(
+      computer,
+      { ...read, offset: 1, signal: context.signal },
+      context,
+    );
+    expect(act).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does not silently turn an invalid or unsupported reply read into a whole-page snapshot", async () => {
+    const browser: BrowserProvider = new FakeBrowserProvider();
+    const snapshot = vi.spyOn(browser, "snapshot");
+    const read = { view: "reply", expectedPrompt: "Which item?" };
+    expect(await browserSnapshotFromTool(browser, computer, context, read)).toMatchObject({
+      ok: false,
+    });
+    const descriptor = browser.describe();
+    vi.spyOn(browser, "describe").mockReturnValue({
+      ...descriptor,
+      capabilities: { ...descriptor.capabilities, replyRead: true },
+    });
+    for (const args of [
+      { ...read, offset: -1 },
+      { ...read, query: "item" },
+      { view: "reply" },
+      { offset: 1 },
+    ]) {
+      expect(await browserSnapshotFromTool(browser, computer, context, args)).toMatchObject({
+        ok: false,
+      });
+    }
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+
   it("parses click/fill/type actions and rejects bad batches", () => {
     expect(
       parseBrowserActions([

@@ -1461,9 +1461,6 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
-    frame: oc
-      .input(z.strictObject({ pageId: Id }))
-      .output(z.strictObject({ image: z.string().nullable() })),
     rename: oc
       .input(z.strictObject({ pageId: Id, title: PageTitleSchema }))
       .output(PageSummarySchema),

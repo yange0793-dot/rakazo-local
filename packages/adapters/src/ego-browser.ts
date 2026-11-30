@@ -23,6 +23,8 @@ import type {
 } from "@rakazo/adapter-kit";
 import { isAllowedDesktopPath } from "./desktop-sandbox-paths.js";
 import { EGO_DOWNLOAD_HELPERS } from "./ego-downloads.js";
+import { EGO_REPLY_EXTRACTOR } from "./ego-reply-extraction.js";
+import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 
 /** A snapshot stops growing here; a larger page is cut at a line and says how much was left. */
 const MAX_SNAPSHOT_CHARS = 12_000;
@@ -100,14 +102,17 @@ type HelperExpectation = {
 
 type HelperInput = {
   spaceName: string;
-  action: "navigate" | "snapshot" | "act" | "hand_off" | "resume" | "frame";
-  framePath?: string;
+  action: "navigate" | "snapshot" | "act" | "hand_off" | "resume";
   session?: BrowserSession;
   pageId?: string;
   userConfirmed?: boolean;
   waitForDownload?: boolean;
   url?: string;
   query?: string;
+  view?: "reply";
+  expectedPrompt?: string;
+  offset?: number;
+  maxReplyChars?: number;
   actions?: HelperAction[];
   expected?: HelperExpectation;
   /** Absolute workspace root a download is saved under. */
@@ -136,12 +141,12 @@ type HelperResult = {
   spaceId?: number | string;
   pageLabel?: string;
   pages?: BrowserPage[];
-  frame?: string;
   control?: "agent" | "user";
   url?: string;
   title?: string;
   snapshot?: string;
   elements?: HelperElement[];
+  reply?: BrowserSnapshotResult["reply"];
   downloads?: BrowserDownload[];
   completed?: number;
   uncertain?: boolean;
@@ -217,36 +222,6 @@ export class EgoBrowserProvider implements BrowserProvider {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async readFrame(
-    computer: ComputerRef,
-    pageId: string | undefined,
-    context: AdapterContext,
-  ): Promise<Uint8Array | null> {
-    const key = spaceKey(computer, context);
-    const session = this.sessions.get(key);
-    if (
-      !session ||
-      (pageId !== undefined && pageId !== `${session.spaceId}:${session.pageLabel}`) ||
-      session.handedOff
-    ) {
-      return null;
-    }
-    const helper = await this.runHelper(
-      {
-        spaceName: spaceNameFor(key),
-        session,
-        pageId: `${session.spaceId}:${session.pageLabel}`,
-        action: "frame",
-        blockedOrigins: this.blockedOrigins,
-        maxSnapshotChars: MAX_SNAPSHOT_CHARS,
-      },
-      context.signal,
-    );
-    if ("error" in helper || !helper.result.ok || !helper.result.frame) return null;
-    if (helper.result.frame.length > 8 * 1024 * 1024) return null;
-    return Buffer.from(helper.result.frame, "base64");
-  }
-
   describe() {
     return {
       id: "ego",
@@ -256,6 +231,7 @@ export class EgoBrowserProvider implements BrowserProvider {
         page: true,
         refs: true,
         pageSelection: true,
+        replyRead: true,
         keyless: true,
         requiresGraphicalComputer: false,
         requiresActionApproval: true,
@@ -469,13 +445,58 @@ export class EgoBrowserProvider implements BrowserProvider {
       return { url: "", title: "", tree: "", elements: [], error: DESKTOP_ONLY };
     }
     const key = spaceKey(computer, context);
+    const session = this.sessions.get(key);
+    const readReply = request.view === "reply";
+    if (readReply) {
+      const pageId = session && `${session.spaceId}:${session.pageLabel}`;
+      if (!session || (request.pageId !== undefined && request.pageId !== pageId)) {
+        return {
+          url: "",
+          title: "",
+          tree: "",
+          elements: [],
+          error: "The reply view needs the currently bound browser page.",
+        };
+      }
+      if (session.handedOff) {
+        return {
+          url: "",
+          title: "",
+          tree: "",
+          elements: [],
+          error: "Return browser control before reading the reply.",
+        };
+      }
+      if (
+        !request.expectedPrompt?.trim() ||
+        (request.offset !== undefined &&
+          (!Number.isSafeInteger(request.offset) || request.offset < 0))
+      ) {
+        return {
+          url: "",
+          title: "",
+          tree: "",
+          elements: [],
+          error: "Pass the submitted prompt and, when continuing, the reply's nextOffset.",
+        };
+      }
+    }
     const helper = await this.runHelper(
       {
         spaceName: spaceNameFor(key),
-        session: this.sessions.get(key),
+        session,
         pageId: request.pageId,
         action: "snapshot",
-        ...(request.query ? { query: request.query } : {}),
+        ...(readReply
+          ? {
+              view: "reply",
+              expectedPrompt: request.expectedPrompt,
+              offset: request.offset ?? 0,
+              maxReplyChars: TOOL_RESULT_TEXT_LIMIT,
+            }
+          : request.query
+            ? { query: request.query }
+            : {}),
         blockedOrigins: this.blockedOrigins,
         maxSnapshotChars: MAX_SNAPSHOT_CHARS,
       },
@@ -488,7 +509,7 @@ export class EgoBrowserProvider implements BrowserProvider {
         title: "",
         tree: "",
         elements: [],
-        fallback: "computer_act",
+        ...(readReply ? {} : { fallback: "computer_act" as const }),
         error: helper.error,
       };
     }
@@ -502,8 +523,23 @@ export class EgoBrowserProvider implements BrowserProvider {
         tree: page?.tree ?? "",
         elements: page?.elements ?? [],
         ...pagesOf(result),
-        ...(SETTLED_CODES.has(result.code ?? "") ? {} : { fallback: "computer_act" as const }),
+        ...(readReply || SETTLED_CODES.has(result.code ?? "")
+          ? {}
+          : { fallback: "computer_act" as const }),
         error: result.error || "The ego page browser could not read the page.",
+      };
+    }
+    if (readReply) {
+      // Raw CDP invalidates refs. This observation neither mints new ones nor selects another tab.
+      this.snapshots.delete(key);
+      return {
+        url: text(result.url) ?? "",
+        title: text(result.title) ?? "",
+        tree: "",
+        elements: [],
+        ...pagesOf(result),
+        reply: result.reply ?? { status: "pending" },
+        ...(text(result.dialog) ? { dialog: text(result.dialog) } : {}),
       };
     }
     this.remember(key, result);
@@ -783,14 +819,7 @@ export class EgoBrowserProvider implements BrowserProvider {
     const inputPath = path.join(dir, "input.json");
     const resultPath = path.join(dir, "result.json");
     try {
-      await writeFile(
-        inputPath,
-        JSON.stringify({
-          ...input,
-          ...(input.action === "frame" ? { framePath: `${resultPath}.png` } : {}),
-        }),
-        { encoding: "utf8", mode: 0o600 },
-      );
+      await writeFile(inputPath, JSON.stringify(input), { encoding: "utf8", mode: 0o600 });
       let run: EgoRunResult;
       try {
         run = await this.run({
@@ -1141,7 +1170,8 @@ function helperScript(inputPath: string, resultPath: string): string {
   // Function replacements keep `$` sequences inside the injected source literal.
   return EGO_HELPER_SCRIPT.replace("__EGO_INPUT__", () => JSON.stringify(inputPath))
     .replace("__EGO_RESULT__", () => JSON.stringify(resultPath))
-    .replace("__EGO_DOWNLOADS__", () => EGO_DOWNLOAD_HELPERS);
+    .replace("__EGO_DOWNLOADS__", () => EGO_DOWNLOAD_HELPERS)
+    .replace("__EGO_REPLY_EXTRACTOR__", () => EGO_REPLY_EXTRACTOR);
 }
 
 /**
@@ -1153,6 +1183,7 @@ const EGO_HELPER_SCRIPT = String.raw`
 const fs = await import("node:fs/promises");
 const crypto = await import("node:crypto");
 const input = JSON.parse(await fs.readFile(__EGO_INPUT__, "utf8"));
+const readingReply = input.action === "snapshot" && input.view === "reply";
 
 let activeTask;
 let activePage;
@@ -1175,7 +1206,7 @@ function redact(value) {
 }
 async function write(value) {
   let pages = lastPages;
-  if (activeTask && activeTask.ownership === "agent") {
+  if (!readingReply && activeTask && activeTask.ownership === "agent") {
     try { pages = await pageList(activeTask, activePage); } catch {}
   }
   await fs.writeFile(__EGO_RESULT__, JSON.stringify(redact({
@@ -1470,8 +1501,8 @@ async function openPage() {
   const spaces = await listTaskSpaces();
   const found = spaces.find((space) => space.name === input.spaceName);
   const control = input.action === "hand_off" || input.action === "resume";
-  const wantedSpace = input.action === "act" ? input.expected && input.expected.spaceId : control || input.action === "frame" ? input.session && input.session.spaceId : undefined;
-  if (wantedSpace && (!found || String(found.id) !== String(wantedSpace))) {
+  const wantedSpace = input.action === "act" ? input.expected && input.expected.spaceId : control || readingReply ? input.session && input.session.spaceId : undefined;
+  if ((readingReply || wantedSpace) && (!found || String(found.id) !== String(wantedSpace))) {
     return { refused: { ok: false, code: "space-expired", error: "This browser session has expired. Observe a new session before continuing; no action was replayed.", uncertain: false, completed: 0 } };
   }
   const canResume = input.action === "resume" && input.userConfirmed === true &&
@@ -1538,8 +1569,9 @@ async function openPage() {
       if (!page) page = await task.adopt(returned);
     }
   }
-  const selected = input.pageId ||
-    (input.action === "act" && input.expected
+  const selected = readingReply
+    ? String(input.session.spaceId) + ":" + input.session.pageLabel
+    : input.pageId || (input.action === "act" && input.expected
       ? String(input.expected.spaceId) + ":" + input.expected.pageLabel
       : input.session && String(input.session.spaceId) === String(task.spaceId)
         ? String(input.session.spaceId) + ":" + input.session.pageLabel
@@ -1547,7 +1579,7 @@ async function openPage() {
   if (!page && selected) {
     page = pages.find((item) => String(task.spaceId) + ":" + item.label === selected);
     if (!page) {
-      return { refused: { ok: false, code: "page-not-found", error: "The selected page is no longer available. Select a page from pages and observe it before acting.", uncertain: false, completed: 0, pages: await pageList(task) } };
+      return { refused: { ok: false, code: "page-not-found", error: "The selected page is no longer available. Select a page from pages and observe it before acting.", uncertain: false, completed: 0, ...(readingReply ? {} : { pages: await pageList(task) }) } };
     }
   }
   page = page || pages[0] || (await task.newPage());
@@ -1661,6 +1693,58 @@ async function protectedFill(page, element, action, expected, commit = true) {
   return result.result && result.result.value === true;
 }
 
+/** Observe the bound tab without walking its accessibility tree or choosing another page. */
+async function readReply(task, page) {
+  const info = await page.info();
+  const deny = () => write({ ok: false, code: "blocked-origin", error: POLICY_DENIED });
+  if (blocked(info.url)) return deny();
+  const frame = async () => (await page.cdp("Page.getFrameTree")).frameTree.frame;
+  const address = (value) => value.url + (value.urlFragment || "");
+  const before = await frame();
+  const url = address(before);
+  if (blocked(url)) return deny();
+  const view = {
+    url: url.slice(0, 2048),
+    title: String(info.url === url ? info.title || "" : "").slice(0, 512),
+    spaceId: page.spaceId,
+    pageLabel: page.label,
+  };
+  if (!URL.canParse(url) || new URL(url).origin !== "https://gemini.google.com") {
+    return write({ ...view, ok: false, code: "unsupported-action",
+      error: "This site has no conversation reply reader. Inspect the same tab with browser_snapshot without view; do not submit again." });
+  }
+  let reply = { status: "pending" };
+  const dialog = info.dialog ? dialogText(info.dialog).slice(0, 512) : undefined;
+  if (before.loaderId && !dialog) {
+    const { executionContextId } = await page.cdp("Page.createIsolatedWorld", {
+      frameId: before.id, worldName: "rakazo-visible-reply",
+    });
+    const envelope = { url: view.url, title: view.title, pageId: page.spaceId + ":" + page.label, tree: "", elements: [], reply: null };
+    const budget = input.maxReplyChars - JSON.stringify(envelope).length + 4;
+    const args = { url, expectedPrompt: input.expectedPrompt, offset: input.offset, budget, blockedOrigins: input.blockedOrigins };
+    const extract = __EGO_REPLY_EXTRACTOR__;
+    const result = await page.cdp("Runtime.evaluate", {
+      contextId: executionContextId,
+      expression: "(" + extract.toString() + ")(" + JSON.stringify(args) + ")",
+      returnByValue: true,
+    });
+    const after = await frame();
+    if (blocked(address(after))) return deny();
+    if (before.id === after.id && before.loaderId === after.loaderId && url === address(after)) {
+      if (result.exceptionDetails) throw new Error("The visible reply could not be read.");
+      reply = result.result?.value ?? reply;
+    } else {
+      view.url = address(after).slice(0, 2048);
+      view.title = "";
+    }
+  }
+  if (await controlLost(task)) {
+    return write({ ok: false, code: "space-not-owned",
+      error: "Browser control is with the user or the session has closed. Return control before continuing." });
+  }
+  return write({ ok: true, ...view, reply, ...(dialog ? { dialog } : {}) });
+}
+
 async function run() {
   if (input.action === "navigate" && blocked(input.url)) {
     await write({
@@ -1680,21 +1764,8 @@ async function run() {
     return;
   }
   const { task, page } = opened;
-  if (input.action === "frame") {
-    const before = (await page.cdp("Page.getFrameTree")).frameTree.frame;
-    if (!before.loaderId || new URL(before.url).origin !== "https://gemini.google.com") {
-      await write({ ok: false });
-      return;
-    }
-    await page.screenshot({ path: input.framePath });
-    // A tab can reload at the same URL while the screenshot is in flight.
-    const after = (await page.cdp("Page.getFrameTree")).frameTree.frame;
-    if (before.id !== after.id || before.loaderId !== after.loaderId || before.url !== after.url) {
-      await write({ ok: false });
-      return;
-    }
-    const frame = (await fs.readFile(input.framePath, "base64"));
-    await write({ ok: true, frame });
+  if (readingReply) {
+    await readReply(task, page);
     return;
   }
   if (input.action === "hand_off") {

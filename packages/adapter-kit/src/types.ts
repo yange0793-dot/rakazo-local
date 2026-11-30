@@ -1194,6 +1194,8 @@ export interface BrowserCapabilities {
   refs: boolean;
   /** Supports stable page ids in navigation and snapshot requests. */
   pageSelection?: boolean;
+  /** Can read a completed web conversation reply without the surrounding page. */
+  replyRead?: boolean;
   /** True when the adapter runs without a hosted browser vendor or API key. */
   keyless?: boolean;
 }
@@ -1246,6 +1248,11 @@ export interface BrowserSnapshotRequest {
   pageId?: string;
   /** Words to find controls by anywhere on the page, such as "newsletter signup". */
   query?: string;
+  /** Read the visible reply to the submitted prompt in the currently bound conversation. */
+  view?: "reply";
+  expectedPrompt?: string;
+  /** Continuation offset previously returned by this view. */
+  offset?: number;
   /** Folder in the computer's home that a PDF the tab shows is saved to; without it, none is saved. */
   downloads?: string;
   signal?: AbortSignal;
@@ -1272,6 +1279,12 @@ export interface BrowserSnapshotResult {
   /** Compact accessibility-style tree for the model. */
   tree: string;
   elements: BrowserSnapshotNode[];
+  reply?: {
+    status: "pending" | "ready";
+    text?: string;
+    links?: Array<{ text: string; url: string }>;
+    nextOffset?: number;
+  };
   /** The page was still loading or waiting on its own requests when it was captured. */
   loading?: boolean;
   downloads?: BrowserDownload[];

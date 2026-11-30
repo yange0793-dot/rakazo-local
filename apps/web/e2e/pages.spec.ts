@@ -1,5 +1,6 @@
-import type { Page, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import type { PageSummary } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -37,8 +38,8 @@ export default Dashboard;`;
 }
 
 /** The page document, two sandboxed frames down. */
-function pageFrame(page: Page, title: string) {
-  return page
+function pageFrame(scope: Locator | Page, title: string) {
+  return scope
     .locator(`iframe[title="${title}"]`)
     .last()
     .contentFrame()
@@ -472,6 +473,47 @@ function tiny(heading: string) {
 }
 export default Tiny;`;
 }
+
+test("a private page with the former mirror title shows its own document and can be shared", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openLocalWorkspace(page, "Page Owner");
+  await completeOnboarding(page);
+  const title = "Gemini";
+  const heading = "Saved research notes";
+  await send(
+    page,
+    `call save_page with ${JSON.stringify({ title, source: tiny(heading) })}\nthen say Done.`,
+  );
+  await expect
+    .poll(
+      async () => {
+        const { items } = await rpc<{ items: PageSummary[] }>(page, "pages/list", {
+          botId: activeBotId(page),
+        });
+        return items.find((item) => item.title === title)?.visibility;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe("private");
+
+  await openBotPanelTab(page, "Pages");
+  const panel = page.getByTestId("bot-settings");
+  await expect(pageFrame(panel, title).getByText(`${heading} body`)).toBeVisible();
+  await captureScreenshot(page, testInfo, "page-same-title-preview");
+
+  await panel.getByRole("button", { name: "Open full screen" }).click();
+  const view = page.getByTestId("page-view");
+  await expect(pageFrame(view, title).getByRole("heading", { name: heading })).toBeVisible();
+  await expect(view.getByRole("button", { name: "Download PDF" })).toBeVisible();
+  await captureScreenshot(page, testInfo, "page-same-title-full-screen");
+
+  await view.getByRole("button", { name: "Share" }).click();
+  const share = page.getByTestId("page-share");
+  await share.getByRole("radio", { name: /Anyone with the link/ }).click();
+  await expect(share.getByRole("link", { name: "Open link" })).toBeVisible();
+});
 
 /** The server makes the change, then the connection drops before its answer arrives. */
 async function loseAnswer(route: Route) {

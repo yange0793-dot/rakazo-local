@@ -514,6 +514,31 @@ describe("run tool selection", () => {
     expect(withoutPage).toEqual(expect.arrayContaining(["computer_observe", "computer_act"]));
   });
 
+  it.each([
+    { trigger: "user", fleetManagement: false },
+    { trigger: "user", fleetManagement: true },
+    { trigger: BACKGROUND_HELPER_TRIGGER, fleetManagement: false },
+  ])(
+    "exposes the same reply reader for $trigger with fleet management $fleetManagement",
+    (role) => {
+      const options = {
+        ...role,
+        graphicalToolsAllowed: false,
+        pageBrowserAllowed: true,
+        groupId: null,
+        semanticMemoryEnabled: false,
+        messagingChannelRun: false,
+      };
+      const reader = selectBuiltinToolsForRun(options).find(
+        (tool) => tool.name === "browser_snapshot",
+      );
+      expect(reader?.inputSchema).toHaveProperty("properties.view.enum", ["reply"]);
+      expect(
+        selectBuiltinToolsForRun({ ...options, disabledBuiltinTools: ["browser_snapshot"] }),
+      ).not.toContainEqual(reader);
+    },
+  );
+
   it("offers schedule creation to routine-triggered runs", () => {
     expect(toolNames("routine")).toContain("schedule_create");
     expect(toolNames("routine")).toContain("task_catalog");
