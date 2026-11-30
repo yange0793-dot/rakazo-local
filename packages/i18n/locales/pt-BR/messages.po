@@ -11411,3 +11411,69 @@ msgstr "Seu provedor de voz recusou a chave."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "CEP ou código postal"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Finalidade"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Configuração"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "Busca no histórico"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Subagentes"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Compactação do histórico"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Extração de memória"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Aprendizado"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Frases salvas"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Fechar frases salvas"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "Frase"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "Não foi possível atualizar as frases salvas."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Não foi possível confirmar quais arquivos pertencem a esta execução."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Não foi possível recuperar todos os arquivos."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Abrir tarefa"

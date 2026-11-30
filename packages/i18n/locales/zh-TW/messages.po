@@ -11833,3 +11833,69 @@ msgstr "你的語音供應商拒絕了該金鑰。"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "郵遞區號"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "用途"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "設定"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "歷史記錄檢索"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "子代理"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "歷史記錄壓縮"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "記憶擷取"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "學習與回顧"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "常用短句"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "關閉常用短句"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "短句"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "無法更新常用短句。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "無法確認哪些檔案屬於這次任務。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "未能取回所有檔案。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "開啟遠端任務"

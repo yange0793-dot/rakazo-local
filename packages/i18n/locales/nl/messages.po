@@ -11411,3 +11411,69 @@ msgstr "Je spraakaanbieder heeft de sleutel geweigerd."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "Postcode"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Doel"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Instellen"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "Zoeken in de geschiedenis"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Subagenten"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Geschiedenis comprimeren"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Geheugenextractie"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Leren"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Opgeslagen zinnen"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Opgeslagen zinnen sluiten"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "Zin"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "De opgeslagen zinnen konden niet worden bijgewerkt."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Niet te verifiëren welke bestanden bij deze uitvoering horen."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Niet alle bestanden konden worden opgehaald."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Taak openen"

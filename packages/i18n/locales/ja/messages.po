@@ -11411,3 +11411,69 @@ msgstr "音声プロバイダーのキーが拒否されました。"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "郵便番号"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "用途"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "設定"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "履歴の検索"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "サブエージェント"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "履歴の圧縮"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "メモリの抽出"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "学習"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "定型文"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "定型文を閉じる"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "フレーズ"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "定型文を更新できませんでした。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "この実行で作成されたファイルを確認できませんでした。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "一部のファイルを取得できませんでした。"
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "ジョブを開く"

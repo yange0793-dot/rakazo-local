@@ -11411,3 +11411,69 @@ msgstr "Ваш голосовой провайдер отклонил ключ."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "Почтовый индекс"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Назначение"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Настройка"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "Поиск по истории"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Субагенты"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Сжатие истории"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Извлечение данных для памяти"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Обучение"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Сохранённые фразы"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Закрыть сохранённые фразы"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "Фраза"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "Не удалось обновить сохранённые фразы."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Не удалось подтвердить, какие файлы относятся к этому запуску."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Не удалось получить все файлы."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Открыть задачу"

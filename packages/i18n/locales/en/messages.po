@@ -11832,3 +11832,69 @@ msgstr "Your voice provider key was rejected."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "ZIP or postal code"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Purpose"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Setup"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "History retrieval"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Subagents"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Compaction"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Memory extraction"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Learning"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Saved phrases"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Close saved phrases"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "Phrase"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "Could not update saved phrases."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Could not verify which files belong to this run."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Could not retrieve all files."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Open job"

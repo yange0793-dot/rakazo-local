@@ -11411,3 +11411,69 @@ msgstr "ספק הקול שלך דחה את המפתח."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "מיקוד"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "מטרה"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "הגדרה"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "חיפוש בהיסטוריה"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "סוכני משנה"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "דחיסת ההיסטוריה"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "חילוץ מידע לזיכרון"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "למידה"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "ביטויים שמורים"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "סגירת הביטויים השמורים"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "ביטוי"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "לא ניתן לעדכן את הביטויים השמורים."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "לא ניתן לאמת אילו קבצים שייכים להרצה זו."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "לא ניתן היה לקבל את כל הקבצים."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "פתיחת המשימה"

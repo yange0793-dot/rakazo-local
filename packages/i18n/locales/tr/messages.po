@@ -11411,3 +11411,69 @@ msgstr "Ses sağlayıcınız anahtarı reddetti."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "Posta kodu"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Amaç"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Kurulum"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "Geçmişte arama"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Alt aracılar"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Geçmişi sıkıştırma"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Bellek çıkarımı"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Öğrenme"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Kayıtlı ifadeler"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Kayıtlı ifadeleri kapat"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "İfade"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "Kayıtlı ifadeler güncellenemedi."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Hangi dosyaların bu çalıştırmaya ait olduğu doğrulanamadı."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Dosyaların tümü alınamadı."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Görevi aç"

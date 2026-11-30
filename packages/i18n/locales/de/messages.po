@@ -11411,3 +11411,69 @@ msgstr "Der Schlüssel deines Stimmanbieters wurde abgelehnt."
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "Postleitzahl"
+
+#: apps/mobile/app/(settings)/account.tsx
+#: apps/web/src/pages/AccountSettingsOverlay.tsx
+msgid "Purpose"
+msgstr "Zweck"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Setup"
+msgstr "Einrichtung"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "History retrieval"
+msgstr "Verlaufssuche"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Subagents"
+msgstr "Unteragenten"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Compaction"
+msgstr "Verlaufskomprimierung"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Memory extraction"
+msgstr "Gedächtnisextraktion"
+
+#: packages/i18n/src/usage-operation.ts
+msgid "Learning"
+msgstr "Lernen"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/mobile/components/thread-composer.tsx
+#: apps/web/src/pages/shell/composer-parts.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Saved phrases"
+msgstr "Gespeicherte Textbausteine"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Close saved phrases"
+msgstr "Gespeicherte Textbausteine schließen"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Phrase"
+msgstr "Textbaustein"
+
+#: apps/mobile/components/composer-phrase-manager.tsx
+#: apps/web/src/pages/shell/composer-phrase-manager.tsx
+msgid "Could not update saved phrases."
+msgstr "Gespeicherte Textbausteine konnten nicht aktualisiert werden."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not verify which files belong to this run."
+msgstr "Es ließ sich nicht bestätigen, welche Dateien zu diesem Durchlauf gehören."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Could not retrieve all files."
+msgstr "Nicht alle Dateien konnten abgerufen werden."
+
+#: apps/mobile/components/thread/special-message-card.tsx
+#: apps/web/src/components/CloudAgentCard.tsx
+msgid "Open job"
+msgstr "Auftrag öffnen"
