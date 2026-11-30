@@ -65,7 +65,7 @@ export function CloudAgentCard({
   return (
     <div className="w-80 max-w-full">
       {card}
-      <p className="mt-1.5 px-3 text-sm text-muted-foreground">
+      <p className="mt-1.5 px-3 text-body-sm text-muted-foreground">
         {block.artifactIssue === "unverified" ? (
           <Trans>Could not verify which files belong to this run.</Trans>
         ) : (
