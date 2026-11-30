@@ -86,12 +86,17 @@ export async function runComputerReplay(
         expect(request) {
           const result = request.messages.findLast((message) => message.role === "tool");
           assert.equal(result?.tool_call_id, "observe");
-          assert.match(String(result?.content), /computer observed/);
-          // Shared OpenAI-compatible connections currently advertise text-only.
-          // Protect the explicit fallback; do not pretend this tests image understanding.
-          assert.match(
-            String(result?.content),
-            /tool image omitted: model does not support images/,
+          const content = String(result?.content);
+          assert.match(content, /computer observed/);
+          assert.match(content, /Tool image not sent:/);
+          // Pi can move tool images into a separate user message.
+          assert.equal(
+            request.messages.some(
+              ({ content }) =>
+                Array.isArray(content) && content.some((part) => part.type === "image_url"),
+            ),
+            false,
+            "Text-only model must not receive a screenshot",
           );
         },
         response: tool("read-csv", "read_file", { path: CONTACTS_PATH }),
@@ -122,7 +127,7 @@ export async function runComputerReplay(
           "Complete the requested task using your computer. Inspect current state before acting.",
         history: [],
         tools: builtinAgentTools.filter((definition) => names.has(definition.name)),
-        // Exercise a normal vision-model window with real screenshot budgeting.
+        // Keep a realistic context window; the fixture model is text-only.
         model: { ...emulator.model, contextWindow: 128_000 },
         executeTool: async (name, args) => {
           usedTools.push(name);
