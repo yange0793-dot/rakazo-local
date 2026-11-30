@@ -151,17 +151,22 @@ export async function browserSnapshotFromTool(
   const expectedPrompt =
     typeof args.expectedPrompt === "string" ? args.expectedPrompt.trim() : undefined;
   const offset = args.offset;
-  if (args.view === "reply") {
-    if (!capabilities.replyRead) return refusedInput("This browser has no reply view.");
-    if (!expectedPrompt || query)
-      return refusedInput("For the reply view, pass the exact submitted prompt and omit query.");
-    if (
-      offset !== undefined &&
-      !(typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0)
-    )
-      return refusedInput("Use the nextOffset returned by the reply view.");
-  } else if (args.view !== undefined || args.expectedPrompt !== undefined || offset !== undefined) {
-    return refusedInput('Use view:"reply" for a conversation prompt or reply offset.');
+  const view = args.view;
+  if (view !== undefined && view !== "reply" && view !== "page")
+    return refusedInput('Use view:"page" or view:"reply".');
+  if ((view === "reply" || offset !== undefined) && !capabilities.replyRead)
+    return refusedInput("This browser has no reply view.");
+  if (view === "reply" && (!expectedPrompt || query))
+    return refusedInput("For the reply view, pass the exact submitted prompt and omit query.");
+  if (view !== "reply" && args.expectedPrompt !== undefined)
+    return refusedInput('Use view:"reply" for an exact conversation prompt.');
+  if (
+    offset !== undefined &&
+    (view === "page" ||
+      query ||
+      !(typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0))
+  ) {
+    return refusedInput("Use the nextOffset returned by the reply view without a controls query.");
   }
   try {
     const result = await browser.snapshot(
@@ -169,9 +174,9 @@ export async function browserSnapshotFromTool(
       {
         ...(query ? { query } : {}),
         ...(pageId ? { pageId } : {}),
-        ...(args.view === "reply"
-          ? { view: "reply", expectedPrompt, ...(typeof offset === "number" ? { offset } : {}) }
-          : {}),
+        ...(view ? { view } : {}),
+        ...(view === "reply" ? { expectedPrompt } : {}),
+        ...(typeof offset === "number" ? { offset } : {}),
         downloads: options.downloads?.folder,
         signal: context.signal,
       },

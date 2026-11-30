@@ -1,5 +1,5 @@
 /** Runs in the Gemini tab's isolated world. No clicks, network, or application state. */
-export const EGO_REPLY_EXTRACTOR = String.raw`({ url, expectedPrompt, offset, budget, blockedOrigins }) => {
+export const EGO_REPLY_EXTRACTOR = String.raw`async ({ url, expectedPrompt, expectedPromptHash, replyAfter, baseline, offset, budget, blockedOrigins }) => {
   const pending = { status: "pending" };
   if (location.href !== url || location.origin !== "https://gemini.google.com") return pending;
 
@@ -60,6 +60,11 @@ export const EGO_REPLY_EXTRACTOR = String.raw`({ url, expectedPrompt, offset, bu
 
   // Start at the newest rendered user-query. Never search history for a matching prompt.
   const turns = document.querySelectorAll("user-query, model-response");
+  if (baseline || replyAfter !== undefined) {
+    const count = [...turns].filter((turn) => turn.localName === "user-query" && shown(turn)).length;
+    if (baseline) return count;
+    if (count <= replyAfter) return pending;
+  }
   let query;
   const responses = [];
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -73,7 +78,12 @@ export const EGO_REPLY_EXTRACTOR = String.raw`({ url, expectedPrompt, offset, bu
   }
   if (!query) return pending;
   const prompt = query.querySelector(".query-text") || query.querySelector("user-query-content") || query;
-  if (normalize(renderedText(prompt)) !== normalize(expectedPrompt)) return pending;
+  const observedPrompt = normalize(renderedText(prompt));
+  if (expectedPromptHash) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(observedPrompt));
+    const hash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (!query.isConnected || hash !== expectedPromptHash) return pending;
+  } else if (observedPrompt !== normalize(expectedPrompt)) return pending;
   const paired = responses.filter((response) =>
     response.closest(".conversation-container") === query.closest(".conversation-container"),
   );

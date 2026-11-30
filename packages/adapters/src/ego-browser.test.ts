@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { access, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -658,7 +659,7 @@ function fixturePage(
       if (!options.document) throw new Error("No test document");
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
       if (method === "Runtime.evaluate") {
-        return { result: { value: options.document.window.eval(params?.expression ?? "") } };
+        return { result: { value: await options.document.window.eval(params?.expression ?? "") } };
       }
       throw new Error(`Unexpected CDP method ${method}`);
     },
@@ -821,6 +822,80 @@ function geminiPage(
 }
 
 describe("ego browser reply view", () => {
+  it("automatically reads a confirmed send on the same tab even when the bot calls a controls query", async () => {
+    const prompt = "Find fresh sources";
+    const old = geminiTurn(prompt, "Old answer to the same question");
+    const dom = new JSDOM(old, { url: GEMINI_URL, runScripts: "outside-only" });
+    Object.defineProperty(dom.window, "TextEncoder", { value: TextEncoder });
+    Object.defineProperty(dom.window.crypto, "subtle", { value: webcrypto.subtle });
+    const page = fixturePage({
+      url: GEMINI_URL,
+      document: dom,
+      snapshotText: () =>
+        [
+          "root",
+          `  text "${"Sidebar history ".repeat(1200)}"`,
+          '  textfield "Enter a prompt for Gemini" [ref=7]',
+          '  button "Send message" [ref=8]',
+        ].join("\n"),
+    });
+    const { run } = executingRunner(fixtureTask([page]));
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    const writer = { ...context, runId: "reader-run" };
+    const before = await browser.snapshot(computer, {}, writer);
+    const typed = await browser.act(
+      computer,
+      {
+        actions: [{ kind: "fill", ref: before.elements[0]!.ref, text: prompt }],
+      },
+      writer,
+    );
+    expect((await browser.snapshot(computer, {}, writer)).reply).toBeUndefined();
+    const send = await browser.snapshot(computer, { query: "Send message" }, writer);
+    expect(typed.completed).toBe(1);
+    const sent = await browser.act(
+      computer,
+      {
+        actions: [{ kind: "click", ref: send.elements[0]!.ref }],
+      },
+      writer,
+    );
+    expect(sent.completed).toBe(1);
+    const saved = browser.checkpoint(computer, writer);
+    expect(JSON.stringify(saved)).not.toContain(prompt);
+    const restored = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    const laterRun = { ...writer, runId: "later-run" };
+    restored.restore(computer, saved, laterRun);
+    expect((await restored.snapshot(computer, {}, laterRun)).reply).toBeUndefined();
+    restored.restore(computer, saved, writer);
+    expect(
+      await restored.snapshot(computer, { view: "page", query: "Send message" }, writer),
+    ).toMatchObject({ elements: [{ role: "button", name: "Send message" }] });
+    expect((await restored.snapshot(computer, {}, writer)).reply).toEqual({ status: "pending" });
+    expect(
+      (await restored.snapshot(computer, { view: "reply", expectedPrompt: prompt }, writer)).reply,
+    ).toEqual({ status: "pending" });
+    dom.window.document.body.innerHTML =
+      old +
+      geminiTurn(prompt, "Still streaming") +
+      '<button aria-label="Stop response">Stop</button>';
+    expect((await restored.snapshot(computer, {}, writer)).reply).toEqual({ status: "pending" });
+    dom.window.document.body.innerHTML =
+      old + geminiTurn(prompt, '<p>Completed with <a href="https://example.test/">source</a>.</p>');
+    const reply = await restored.snapshot(computer, { query: "the answer" }, writer);
+    expect(reply).toMatchObject({
+      pageId: "7:p1",
+      tree: "",
+      reply: {
+        status: "ready",
+        text: "Completed with source.",
+        links: [{ url: "https://example.test/", text: "source" }],
+      },
+    });
+    expect((await restored.snapshot(computer, {}, writer)).reply).toBeUndefined();
+    expect(page.stats.clicks).toBe(1);
+  });
+
   it("reads only the latest matched reply body and its visible HTTP(S) sources", async () => {
     const older = geminiTurn("Earlier question", '<a href="/older">Earlier answer</a>');
     const latest = geminiTurn(

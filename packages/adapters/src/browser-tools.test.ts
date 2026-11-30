@@ -164,7 +164,7 @@ describe("browser tools", () => {
       { ...read, offset: -1 },
       { ...read, query: "item" },
       { view: "reply" },
-      { offset: 1 },
+      { view: "page", offset: 1 },
     ]) {
       expect(await browserSnapshotFromTool(browser, computer, context, args)).toMatchObject({
         ok: false,

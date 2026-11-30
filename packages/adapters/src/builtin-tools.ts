@@ -363,7 +363,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "browser_snapshot",
     description:
-      'Inspect the current browser tab. For a web conversation, use view:"reply" with the exact prompt you submitted to read the matching answer and its links. Pending means read again without resubmitting; follow nextOffset until absent. Without view, returns a page tree and refs for browser_act. query only finds controls, not answer text. A line marks trimmed text or controls. Frames follow the page under their site. If loading, inspect again; if fallback is computer_act, use the desktop tools.',
+      'Inspect this browser tab. After a supported web chat send, the default reads the matching answer and links; pending means read again without submitting, and nextOffset continues a long answer. Use view:"reply" with the exact submitted prompt to read a specific answer. Otherwise inspect the page tree and refs for browser_act; use view:"page" to inspect controls before an answer is ready. query matches only controls. If loading, inspect again; if fallback is computer_act, use the desktop tools.',
     inputSchema: {
       type: "object",
       properties: {
@@ -374,8 +374,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         view: {
           type: "string",
-          enum: ["reply"],
-          description: "Read the matching web chat answer, not the surrounding page.",
+          enum: ["page", "reply"],
+          description: "Inspect page controls or read the matching web chat answer explicitly.",
         },
         expectedPrompt: {
           type: "string",
@@ -384,7 +384,7 @@ export const builtinAgentTools: ConnectorTool[] = [
         offset: {
           type: "integer",
           minimum: 0,
-          description: "For reply view, pass the previous nextOffset to continue.",
+          description: "Pass the previous answer's nextOffset to continue.",
         },
       },
     },

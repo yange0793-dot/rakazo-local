@@ -1248,8 +1248,8 @@ export interface BrowserSnapshotRequest {
   pageId?: string;
   /** Words to find controls by anywhere on the page, such as "newsletter signup". */
   query?: string;
-  /** Read the visible reply to the submitted prompt in the currently bound conversation. */
-  view?: "reply";
+  /** Read the matching reply, or explicitly inspect the page controls instead of the submitted reply. */
+  view?: "reply" | "page";
   expectedPrompt?: string;
   /** Continuation offset previously returned by this view. */
   offset?: number;

@@ -111,6 +111,9 @@ type HelperInput = {
   query?: string;
   view?: "reply";
   expectedPrompt?: string;
+  expectedPromptHash?: string;
+  replyAfter?: number;
+  captureReplyBaseline?: boolean;
   offset?: number;
   maxReplyChars?: number;
   actions?: HelperAction[];
@@ -147,6 +150,7 @@ type HelperResult = {
   snapshot?: string;
   elements?: HelperElement[];
   reply?: BrowserSnapshotResult["reply"];
+  replyBaseline?: number;
   downloads?: BrowserDownload[];
   completed?: number;
   uncertain?: boolean;
@@ -154,7 +158,16 @@ type HelperResult = {
   dialog?: string;
 };
 
-type BrowserSession = { spaceId: string; pageLabel: string; handedOff?: boolean };
+type ReplyTurn = { runId: string; promptHash: string } & (
+  | { status: "draft" }
+  | { status: "submitted"; after: number }
+);
+type BrowserSession = {
+  spaceId: string;
+  pageLabel: string;
+  handedOff?: boolean;
+  replyTurn?: ReplyTurn;
+};
 
 type PageState = {
   url: string;
@@ -282,6 +295,15 @@ export class EgoBrowserProvider implements BrowserProvider {
       spaceId: session.spaceId,
       pageLabel: session.pageLabel,
       ...(session.handedOff === true ? { handedOff: true } : {}),
+      ...(session.replyTurn?.runId === context.runId &&
+      typeof session.replyTurn?.promptHash === "string" &&
+      /^[0-9a-f]{64}$/.test(session.replyTurn.promptHash) &&
+      (session.replyTurn.status === "draft" ||
+        (session.replyTurn.status === "submitted" &&
+          Number.isSafeInteger(session.replyTurn.after) &&
+          session.replyTurn.after >= 0))
+        ? { replyTurn: session.replyTurn }
+        : {}),
     });
     const snapshot = saved.snapshot as Partial<HelperResult> | undefined;
     if (!snapshot || session.handedOff) return;
@@ -390,10 +412,12 @@ export class EgoBrowserProvider implements BrowserProvider {
     const key = spaceKey(computer, context);
     // A navigation invalidates every ref held for the page being left.
     this.snapshots.delete(key);
+    const session = this.sessions.get(key);
+    if (session?.replyTurn) this.sessions.set(key, { ...session, replyTurn: undefined });
     const helper = await this.runHelper(
       {
         spaceName: spaceNameFor(key),
-        session: this.sessions.get(key),
+        session,
         pageId: request.pageId,
         action: "navigate",
         url,
@@ -446,10 +470,19 @@ export class EgoBrowserProvider implements BrowserProvider {
     }
     const key = spaceKey(computer, context);
     const session = this.sessions.get(key);
-    const readReply = request.view === "reply";
+    const activeTurn = session?.replyTurn;
+    const sameTab = Boolean(
+      session && (request.pageId === undefined || request.pageId === sessionPageId(session)),
+    );
+    const explicit = request.view === "reply";
+    const submitted =
+      sameTab && activeTurn?.status === "submitted" && activeTurn.runId === context.runId
+        ? activeTurn
+        : undefined;
+    const automatic = request.view === undefined ? submitted : undefined;
+    const readReply = explicit || Boolean(automatic);
     if (readReply) {
-      const pageId = session && `${session.spaceId}:${session.pageLabel}`;
-      if (!session || (request.pageId !== undefined && request.pageId !== pageId)) {
+      if (!session || !sameTab) {
         return {
           url: "",
           title: "",
@@ -468,7 +501,7 @@ export class EgoBrowserProvider implements BrowserProvider {
         };
       }
       if (
-        !request.expectedPrompt?.trim() ||
+        (explicit && !request.expectedPrompt?.trim()) ||
         (request.offset !== undefined &&
           (!Number.isSafeInteger(request.offset) || request.offset < 0))
       ) {
@@ -480,6 +513,15 @@ export class EgoBrowserProvider implements BrowserProvider {
           error: "Pass the submitted prompt and, when continuing, the reply's nextOffset.",
         };
       }
+    } else if (request.offset !== undefined) {
+      return {
+        url: "",
+        title: "",
+        tree: "",
+        elements: [],
+        error:
+          "No submitted reply on this tab to continue. Use the reply view with its exact prompt.",
+      };
     }
     const helper = await this.runHelper(
       {
@@ -490,7 +532,10 @@ export class EgoBrowserProvider implements BrowserProvider {
         ...(readReply
           ? {
               view: "reply",
-              expectedPrompt: request.expectedPrompt,
+              ...(automatic
+                ? { expectedPromptHash: automatic.promptHash }
+                : { expectedPrompt: request.expectedPrompt }),
+              ...(submitted ? { replyAfter: submitted.after } : {}),
               offset: request.offset ?? 0,
               maxReplyChars: TOOL_RESULT_TEXT_LIMIT,
             }
@@ -532,6 +577,9 @@ export class EgoBrowserProvider implements BrowserProvider {
     if (readReply) {
       // Raw CDP invalidates refs. This observation neither mints new ones nor selects another tab.
       this.snapshots.delete(key);
+      if (result.reply?.status === "ready" && result.reply.nextOffset === undefined && session) {
+        this.sessions.set(key, { ...session, replyTurn: undefined });
+      }
       return {
         url: text(result.url) ?? "",
         title: text(result.title) ?? "",
@@ -539,6 +587,9 @@ export class EgoBrowserProvider implements BrowserProvider {
         elements: [],
         ...pagesOf(result),
         reply: result.reply ?? { status: "pending" },
+        ...(automatic && result.reply?.status !== "ready"
+          ? { note: "Wait for the submitted answer on this tab. Read again without resending." }
+          : {}),
         ...(text(result.dialog) ? { dialog: text(result.dialog) } : {}),
       };
     }
@@ -570,13 +621,21 @@ export class EgoBrowserProvider implements BrowserProvider {
     if (!binding) return settledAct(undefined, NO_SNAPSHOT_ERROR);
     const prepared = await this.prepareActions(computer, request.actions, binding);
     if ("error" in prepared) return settledAct(binding.page, prepared.error);
+    const session = this.sessions.get(key);
     const helper = await this.runHelper(
       {
         spaceName: spaceNameFor(key),
         action: "act",
-        session: this.sessions.get(key),
+        session,
         actions: prepared.actions,
         expected: prepared.expected,
+        ...(context.runId &&
+        isConversationUrl(binding.url) &&
+        ((session?.replyTurn?.status === "draft" && session.replyTurn.runId === context.runId) ||
+          prepared.actions.some((step) => isPromptFill(step, binding.elements.get(step.ref)))) &&
+        prepared.actions.some((step) => isPromptSubmit(step, binding.elements.get(step.ref)))
+          ? { captureReplyBaseline: true }
+          : {}),
         waitForDownload: request.waitForDownload,
         ...downloadInput(computer, request.downloads),
         blockedOrigins: this.blockedOrigins,
@@ -587,6 +646,8 @@ export class EgoBrowserProvider implements BrowserProvider {
     if ("error" in helper) {
       // The script may have acted before its process or result was lost: observe, do not replay.
       this.snapshots.delete(key);
+      const session = this.sessions.get(key);
+      if (session?.replyTurn) this.sessions.set(key, { ...session, replyTurn: undefined });
       return {
         ok: false,
         completed: 0,
@@ -599,6 +660,7 @@ export class EgoBrowserProvider implements BrowserProvider {
     }
     const result = helper.result;
     const remembered = this.remember(key, result);
+    this.recordReplyTurn(key, binding, prepared.actions, result, context.runId);
     const page = remembered?.page ?? pageOf(result);
     if (!result.ok) {
       if (result.uncertain === false || SETTLED_CODES.has(result.code ?? "")) {
@@ -754,6 +816,50 @@ export class EgoBrowserProvider implements BrowserProvider {
     }
   }
 
+  private recordReplyTurn(
+    key: string,
+    binding: SnapshotBinding,
+    actions: readonly HelperAction[],
+    result: HelperResult,
+    runId: string | undefined,
+  ): void {
+    const session = this.sessions.get(key);
+    if (!session || !runId || session.handedOff || !isConversationUrl(binding.url)) return;
+    const matchingPage = sessionPageId(session) === `${binding.spaceId}:${binding.pageLabel}`;
+    if (!matchingPage) return;
+    let turn = session.replyTurn?.runId === runId ? session.replyTurn : undefined;
+    // Only confirmed actions can bind the reader. On an uncertain result, keep explicit reading
+    // available but do not guess whether a submission happened.
+    if (result.ok && (!result.url || isConversationUrl(result.url))) {
+      for (const step of actions.slice(0, completedCount(result.completed, actions.length))) {
+        const element = binding.elements.get(step.ref);
+        if (isPromptFill(step, element)) {
+          const prompt = step.text?.replace(/\s+/g, " ").trim();
+          turn = prompt
+            ? {
+                runId,
+                promptHash: createHash("sha256").update(prompt).digest("hex"),
+                status: "draft",
+              }
+            : undefined;
+        } else if (
+          turn?.status === "draft" &&
+          isPromptSubmit(step, element) &&
+          typeof result.replyBaseline === "number" &&
+          Number.isSafeInteger(result.replyBaseline) &&
+          result.replyBaseline >= 0
+        ) {
+          turn = { ...turn, status: "submitted", after: result.replyBaseline };
+        } else {
+          turn = undefined;
+        }
+      }
+    } else if (result.uncertain !== false || completedCount(result.completed, actions.length) > 0) {
+      turn = undefined;
+    }
+    this.sessions.set(key, { ...session, replyTurn: turn });
+  }
+
   /** Stores the snapshot a helper result describes, or clears the bot's refs if it has none. */
   private remember(key: string, result: HelperResult): SnapshotBinding | undefined {
     const page = pageOf(result);
@@ -761,10 +867,15 @@ export class EgoBrowserProvider implements BrowserProvider {
     const spaceId = result.spaceId;
     const pageLabel = result.pageLabel;
     if (spaceId !== undefined && typeof pageLabel === "string" && /^p\d+$/.test(pageLabel)) {
+      const previous = this.sessions.get(key);
+      const samePage = previous?.spaceId === String(spaceId) && previous.pageLabel === pageLabel;
       this.sessions.set(key, {
         spaceId: String(spaceId),
         pageLabel,
         ...(result.control === "user" ? { handedOff: true } : {}),
+        ...(samePage && result.control !== "user" && previous.replyTurn
+          ? { replyTurn: previous.replyTurn }
+          : {}),
       });
     }
     if (
@@ -937,6 +1048,38 @@ function spaceKey(computer: ComputerRef, context: AdapterContext): string {
     computer.kind,
     computer.providerRef,
   ]);
+}
+
+function sessionPageId(session: BrowserSession) {
+  return `${session.spaceId}:${session.pageLabel}`;
+}
+
+function isConversationUrl(url: string) {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return parsed.origin === "https://gemini.google.com" && /^\/app(?:\/|$)/.test(parsed.pathname);
+}
+
+function isPromptFill(action: HelperAction, element: HelperExpectedElement | undefined) {
+  return (
+    (action.kind === "fill" || action.kind === "type") &&
+    !action.field &&
+    element &&
+    !element.frame &&
+    /^(?:textfield|textbox)$/.test(element.role) &&
+    /^(?:Enter a prompt for Gemini|Ask Gemini|\u8f93\u5165\u63d0\u793a\u8bcd|\u7ed9 Gemini \u53d1\u6d88\u606f)$/i.test(
+      element.name,
+    )
+  );
+}
+
+function isPromptSubmit(action: HelperAction, element: HelperExpectedElement | undefined) {
+  return (
+    action.kind === "click" &&
+    element?.role === "button" &&
+    !element.frame &&
+    /^(?:Send message|Send prompt|\u53d1\u9001|\u53d1\u9001\u6d88\u606f)$/i.test(element.name)
+  );
 }
 
 /** Stable per bot and workspace, without putting either id or any local path in the browser UI. */
@@ -1188,6 +1331,7 @@ const readingReply = input.action === "snapshot" && input.view === "reply";
 let activeTask;
 let activePage;
 let lastPages;
+let replyBaseline;
 function redact(value) {
   if (typeof value === "string") {
     for (const action of input.actions || []) {
@@ -1211,6 +1355,7 @@ async function write(value) {
   }
   await fs.writeFile(__EGO_RESULT__, JSON.stringify(redact({
     ...(pages ? { pages } : {}),
+    ...(Number.isSafeInteger(replyBaseline) ? { replyBaseline } : {}),
     ...value,
   })), { encoding: "utf8", mode: 0o600 });
 }
@@ -1693,6 +1838,21 @@ async function protectedFill(page, element, action, expected, commit = true) {
   return result.result && result.result.value === true;
 }
 
+async function readChatDom(page, frame, args) {
+  const { executionContextId } = await page.cdp("Page.createIsolatedWorld", {
+    frameId: frame.id, worldName: "rakazo-visible-reply",
+  });
+  const extract = __EGO_REPLY_EXTRACTOR__;
+  const result = await page.cdp("Runtime.evaluate", {
+    contextId: executionContextId,
+    expression: "(" + extract.toString() + ")(" + JSON.stringify(args) + ")",
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) throw new Error("The visible reply could not be read.");
+  return result.result?.value;
+}
+
 /** Observe the bound tab without walking its accessibility tree or choosing another page. */
 async function readReply(task, page) {
   const info = await page.info();
@@ -1716,23 +1876,16 @@ async function readReply(task, page) {
   let reply = { status: "pending" };
   const dialog = info.dialog ? dialogText(info.dialog).slice(0, 512) : undefined;
   if (before.loaderId && !dialog) {
-    const { executionContextId } = await page.cdp("Page.createIsolatedWorld", {
-      frameId: before.id, worldName: "rakazo-visible-reply",
-    });
     const envelope = { url: view.url, title: view.title, pageId: page.spaceId + ":" + page.label, tree: "", elements: [], reply: null };
     const budget = input.maxReplyChars - JSON.stringify(envelope).length + 4;
-    const args = { url, expectedPrompt: input.expectedPrompt, offset: input.offset, budget, blockedOrigins: input.blockedOrigins };
-    const extract = __EGO_REPLY_EXTRACTOR__;
-    const result = await page.cdp("Runtime.evaluate", {
-      contextId: executionContextId,
-      expression: "(" + extract.toString() + ")(" + JSON.stringify(args) + ")",
-      returnByValue: true,
+    const result = await readChatDom(page, before, {
+      url, expectedPrompt: input.expectedPrompt, expectedPromptHash: input.expectedPromptHash,
+      replyAfter: input.replyAfter, offset: input.offset, budget, blockedOrigins: input.blockedOrigins,
     });
     const after = await frame();
     if (blocked(address(after))) return deny();
     if (before.id === after.id && before.loaderId === after.loaderId && url === address(after)) {
-      if (result.exceptionDetails) throw new Error("The visible reply could not be read.");
-      reply = result.result?.value ?? reply;
+      reply = result ?? reply;
     } else {
       view.url = address(after).slice(0, 2048);
       view.title = "";
@@ -1778,6 +1931,18 @@ async function run() {
   if (input.action === "resume") {
     await write({ ok: true, spaceId: task.spaceId, pageLabel: page.label, control: "agent" });
     return;
+  }
+
+  if (input.action === "act" && input.captureReplyBaseline && input.expected) {
+    try {
+      const { frame } = (await page.cdp("Page.getFrameTree")).frameTree;
+      const url = frame.url + (frame.urlFragment || "");
+      if (frame.loaderId && url === input.expected.url && !blocked(url)) {
+        replyBaseline = await readChatDom(page, frame, { url, baseline: true });
+      }
+    } catch {
+      // If the old turn count is unknown, the explicit exact-prompt reader remains available.
+    }
   }
 
   if (input.action === "navigate") {

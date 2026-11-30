@@ -532,7 +532,7 @@ describe("run tool selection", () => {
       const reader = selectBuiltinToolsForRun(options).find(
         (tool) => tool.name === "browser_snapshot",
       );
-      expect(reader?.inputSchema).toHaveProperty("properties.view.enum", ["reply"]);
+      expect(reader?.inputSchema).toHaveProperty("properties.view.enum", ["page", "reply"]);
       expect(
         selectBuiltinToolsForRun({ ...options, disabledBuiltinTools: ["browser_snapshot"] }),
       ).not.toContainEqual(reader);
