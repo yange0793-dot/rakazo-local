@@ -4,6 +4,7 @@ import { attachmentComputerPath, matchesSearchQuery, redactSecrets } from "@raka
 import { claimBotEmailName, contentEncryptionOf, reserveBotEmailSend } from "@rakazo/db";
 import { z } from "zod";
 import { redactConnectorPayload } from "./connector-safety.js";
+import { EmailArtifactIds, loadApprovedEmailAttachments } from "./email-attachments.js";
 import type { RunContext } from "./run-context.js";
 import { isRunTainted, refuseOwnerSettingsChange } from "./run-context.js";
 import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
@@ -296,6 +297,7 @@ const SendEmailSchema = z
     subject: z.string().trim().max(SUBJECT_MAX_CHARS).optional(),
     text: z.string().trim().min(1).max(SEND_TEXT_MAX_CHARS),
     inReplyTo: z.string().trim().min(1).max(100).optional(),
+    artifactIds: EmailArtifactIds.optional(),
   })
   .strict();
 
@@ -379,6 +381,16 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
       id: earlier.id,
     });
   }
+  if (
+    input.artifactIds?.length &&
+    (!call.claimedEffect || call.applied?.effect.status !== "approved")
+  ) {
+    return call.finish({ error: "Review these attachments before sending the email." });
+  }
+  const files = input.artifactIds?.length
+    ? await loadApprovedEmailAttachments(ctx, input.artifactIds)
+    : undefined;
+  if (files && "error" in files) return call.finish({ error: files.error });
   const reserved = await reserveBotEmailSend(
     deps.prisma,
     { userId: bot.userId, botId: bot.id },
@@ -409,6 +421,7 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
       cc,
       subject,
       text,
+      ...(files ? { attachments: files.stored } : {}),
     },
     select: { id: true },
   });
@@ -420,6 +433,7 @@ async function sendEmail(ctx: RunContext, call: ToolCall) {
       ...(cc.length ? { cc } : {}),
       subject,
       text,
+      ...(files ? { attachments: files.attachments } : {}),
       ...(parent ? { headers: { "In-Reply-To": parent, References: references.join(" ") } } : {}),
     });
   } catch (error) {

@@ -67,4 +67,28 @@ describe.each(Object.entries(factories))("%s transactional email contract", (_na
     await email.drain?.();
     expect(sent[0]!.headers).toEqual(headers);
   });
+
+  it("encodes reviewed bytes for its own transport without reopening a path", async () => {
+    const sent: TransactionalEmail[] = [];
+    const email = create((message) => sent.push(message));
+    const bytes = Buffer.from([0, 42, 128, 255]);
+    expect(email.describe().capabilities.attachments).toBe(true);
+    await email.send({
+      to: "user@example.test",
+      subject: "Report",
+      text: "Attached.",
+      attachments: [{ name: "report.pdf", mimeType: "application/pdf", bytes }],
+    });
+    const expected =
+      _name === "smtp"
+        ? { filename: "report.pdf", contentType: "application/pdf", content: bytes }
+        : _name === "resend"
+          ? {
+              filename: "report.pdf",
+              content_type: "application/pdf",
+              content: bytes.toString("base64"),
+            }
+          : { name: "report.pdf", mimeType: "application/pdf", bytes };
+    expect(sent[0]!.attachments).toEqual([expected]);
+  });
 });

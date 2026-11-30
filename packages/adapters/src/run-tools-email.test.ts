@@ -692,6 +692,14 @@ describe("send_email", () => {
     expect(String(send.mock.calls[0]?.[0].subject)).toHaveLength(500);
   });
 
+  it("keeps an empty attachment list on the ordinary plain-text send path", async () => {
+    const { call, send } = sendRun();
+    expect(
+      await call({ to: ["a@example.test"], subject: "Hi", text: "Hello", artifactIds: [] }),
+    ).toMatchObject({ sent: true });
+    expect(send.mock.calls[0]![0]).not.toHaveProperty("attachments");
+  });
+
   it("keeps a secret that spans lines out of the subject", async () => {
     const { call, send } = sendRun();
 

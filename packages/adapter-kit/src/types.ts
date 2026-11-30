@@ -989,6 +989,8 @@ export interface TransactionalEmail {
   text: string;
   html?: string;
   headers?: Record<string, string>;
+  /** The actual approved contents, never a URL or a mutable filesystem path. */
+  attachments?: Array<{ name: string; mimeType: string; bytes: Uint8Array }>;
 }
 
 export type MessagingReceipt = "typing" | "reaction";

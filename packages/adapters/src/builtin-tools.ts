@@ -1115,6 +1115,12 @@ export const builtinAgentTools: ConnectorTool[] = [
         subject: { type: "string" },
         text: { type: "string", description: "The plain-text body." },
         inReplyTo: { type: "string", description: "The id of an email in your inbox to answer." },
+        artifactIds: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Files saved in this chat to attach, by artifact ID. The owner reviews the files before sending.",
+        },
       },
       required: ["to", "text"],
     },

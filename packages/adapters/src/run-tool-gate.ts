@@ -145,6 +145,7 @@ type ApprovalCard = {
   cardThreadId?: string;
   /** The page a browser action would act on, read from the browser's last observation. */
   browserAction?: ApprovalBrowserAction;
+  emailFiles?: ToolRequest["emailFiles"];
 };
 
 /** A tool call that passed its approval gate, as tool handlers receive it. */
@@ -426,7 +427,11 @@ export async function gateToolCall(
   const gated = requiresApprovalByDefault || connectorReadGated;
   // These ask in every run, whatever started it.
   const mandatoryInAnyRun =
-    paying || unattendedWatch || scheduleNamesNewSite || toolRequiresExplicitApproval(name);
+    paying ||
+    unattendedWatch ||
+    scheduleNamesNewSite ||
+    Boolean(request.emailFiles) ||
+    toolRequiresExplicitApproval(name);
   // No allow rule skips these, and without them the tool needs no approval, so "Always allow"
   // on their card would save a rule that never takes effect.
   const asksEveryTime =
@@ -510,7 +515,9 @@ export async function gateToolCall(
     mode === "bypermission"
       ? unidentifiedAction || approvalResolved.decision === "deny" || deviceDecision === "deny"
         ? "deny"
-        : "allow"
+        : request.emailFiles
+          ? "ask"
+          : "allow"
       : deviceDecision
         ? deviceDecision === "deny"
           ? "deny"
@@ -780,6 +787,7 @@ export async function gateToolCall(
     summary: request.fleetSummary,
     batch: connectorTool?.batch,
     onceOnly: asksEveryTime,
+    emailFiles: request.emailFiles,
     ...(helperApproval ?? {}),
     ...(browserCardAction ? { browserAction: browserCardAction } : {}),
   };
@@ -1088,6 +1096,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
         ctx.secrets,
         card,
       ),
+      ...(card.emailFiles ?? []),
     ],
     // A helper's card belongs to the chat that started it; the run and its checkpoint stay
     // on its hidden thread.

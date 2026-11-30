@@ -69,7 +69,7 @@ export class SmtpEmailProvider implements TransactionalEmailProvider {
       id: "smtp",
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { transactional: true },
+      capabilities: { transactional: true, attachments: true },
     };
   }
 
@@ -124,6 +124,15 @@ export class SmtpEmailProvider implements TransactionalEmailProvider {
           html: message.html,
           replyTo: message.replyTo ?? this.config.replyTo,
           headers: message.headers,
+          ...(message.attachments?.length
+            ? {
+                attachments: message.attachments.map(({ name, mimeType, bytes }) => ({
+                  filename: name,
+                  contentType: mimeType,
+                  content: Buffer.from(bytes),
+                })),
+              }
+            : {}),
         });
         return;
       } catch (error) {

@@ -1,4 +1,5 @@
 import type { ConnectorCall, ConnectorTool } from "@rakazo/adapter-kit";
+import type { MessageBlock } from "@rakazo/contracts";
 import { BOT_INSTRUCTIONS_MAX_LENGTH, BotSecretAuth } from "@rakazo/contracts";
 import { redactSecrets } from "@rakazo/core";
 import { prepareAgentConnectionResponse } from "./agent-connections.js";
@@ -20,6 +21,7 @@ import {
 import { listVaultItems } from "./bot-secrets.js";
 import { validCloudAgentArgs } from "./cloud-agent-tools.js";
 import { sanitizeConnectorError } from "./connector-safety.js";
+import { prepareEmailAttachments } from "./email-attachments.js";
 import { isFleetApprovalTool, modelLabel, prepareFleetRequest } from "./fleet-tools.js";
 import { assertConnectorToolArgs, CATALOG_EXECUTE } from "./lazy-tool-catalog.js";
 import { paidRequestEffect, restorePaidRequest } from "./paid-request.js";
@@ -72,6 +74,8 @@ export interface ToolRequest {
   fleetSummary: FleetCardSummary | undefined;
   /** Gated like a consequential action, even when the tool alone is not. */
   heldForApproval: boolean;
+  /** Immutable versions shown alongside an attached email's one-time approval. */
+  emailFiles?: Array<Extract<MessageBlock, { kind: "file" | "image" }>>;
   /** This page tool call completes a purchase, which a person approves each time. */
   purchase: PurchaseApproval | undefined;
   /** This page tool call types a saved card into a checkout, which a person approves each time. */
@@ -365,6 +369,15 @@ export async function prepareToolRequest(
         "outside_message_blocks_bot_management",
         "Changes to the bots you manage are blocked for the rest of this run because it received a channel or webhook message.",
       );
+  }
+  if (
+    name === "send_email" &&
+    args.artifactIds !== undefined &&
+    !(Array.isArray(args.artifactIds) && !args.artifactIds.length)
+  ) {
+    const refused = await prepareEmailAttachments(ctx, request);
+    if (refused) return refused;
+    args = request.args;
   }
   if (name === "save_page") {
     const refused = await holdSharedPageSave(ctx, request);

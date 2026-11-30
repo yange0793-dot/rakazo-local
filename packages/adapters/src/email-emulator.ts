@@ -12,7 +12,7 @@ export class EmailEmulator implements TransactionalEmailProvider {
       id: "email-emulator",
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { transactional: true },
+      capabilities: { transactional: true, attachments: true },
     };
   }
 

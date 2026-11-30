@@ -42,7 +42,7 @@ export class ResendEmailProvider implements TransactionalEmailProvider {
       id: "resend",
       contractVersion: "1",
       adapterVersion: "0.1.0",
-      capabilities: { transactional: true },
+      capabilities: { transactional: true, attachments: true },
     };
   }
 
@@ -67,13 +67,22 @@ export class ResendEmailProvider implements TransactionalEmailProvider {
     const signal = AbortSignal.timeout(this.timeoutMs);
     // Reuse only within this delivery: a later sign-in request must get a new email.
     const idempotencyKey = randomUUID();
-    const { from, replyTo, cc, ...rest } = message;
+    const { from, replyTo, cc, attachments, ...rest } = message;
     const reply = replyTo ?? this.config.replyTo;
     const body = JSON.stringify({
       from: from ?? this.config.from,
       ...(reply ? { reply_to: reply } : {}),
       ...(cc?.length ? { cc } : {}),
       ...rest,
+      ...(attachments?.length
+        ? {
+            attachments: attachments.map(({ name, mimeType, bytes }) => ({
+              filename: name,
+              content_type: mimeType,
+              content: Buffer.from(bytes).toString("base64"),
+            })),
+          }
+        : {}),
     });
     for (let attempt = 0; ; attempt++) {
       let retry = true;
