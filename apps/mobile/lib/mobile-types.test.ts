@@ -1,6 +1,6 @@
 vi.mock("./ai-consent", () => ({ promptAiConsent: vi.fn() }));
 
-import { mergeThreadSnapshot, reduceThreadSnapshot } from "@rakazo/core";
+import { liveThreadActivity, mergeThreadSnapshot, reduceThreadSnapshot } from "@rakazo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MobileMessage, MobileSnapshot } from "./mobile-types.js";
 import {
@@ -226,6 +226,30 @@ describe("mobile thread event reduction", () => {
     expect(blockText(completed?.messages[0] as MobileMessage)).toBe(
       "Let me check now.\nSlack find channels",
     );
+  });
+
+  it("switches mobile's working footer from a real page operation to thinking", () => {
+    const called = reduceThreadSnapshot(snapshot(), {
+      type: "agent.tool.called",
+      runId: "run-1",
+      payload: { name: "save_page", operation: "read", executionId: "r1" },
+    });
+    expect(liveThreadActivity(called?.messages ?? [])).toEqual({
+      kind: "tool",
+      text: "Reading the page",
+    });
+    const completed = reduceThreadSnapshot(called, {
+      type: "agent.tool.completed",
+      runId: "run-1",
+      payload: { name: "save_page", executionId: "r1", outcome: "succeeded" },
+    });
+    expect(liveThreadActivity(completed?.messages ?? [])).toBeUndefined();
+    const thinking = reduceThreadSnapshot(completed, {
+      type: "thread.meta",
+      runId: "run-1",
+      payload: { activity: { thinking: true } },
+    });
+    expect(liveThreadActivity(thinking?.messages ?? [])).toEqual({ kind: "thinking" });
   });
 
   it("formats channel messages with their platform attribution", () => {

@@ -8,6 +8,7 @@ import {
   MCP_APP_RESULT_MAX_BYTES,
 } from "@rakazo/contracts";
 import { mcpAppCsp, redactSecrets } from "@rakazo/core";
+import { mcpImageReceiptText } from "./mcp-tool-images.js";
 
 /** Told to every MCP server at initialize: this client shows apps (MCP Apps, SEP-1865). */
 export const MCP_APP_CLIENT_CAPABILITIES: ClientCapabilities = {
@@ -95,14 +96,14 @@ export async function readMcpApp(
 }
 
 /**
- * The tool result an app's view receives, within the card's budget: whole when it fits,
- * otherwise only its structured part, otherwise empty. The bot's copy is unaffected.
+ * The tool result an app's view receives, without model-only images. Keep the rest whole when
+ * it fits the card's budget, otherwise only its structured part, otherwise empty.
  */
 export function mcpAppViewResult(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== "object") return { content: [] };
   const fits = (value: unknown) =>
     Buffer.byteLength(JSON.stringify(value)) <= MCP_APP_RESULT_MAX_BYTES;
-  const whole = result as Record<string, unknown>;
+  const whole = mcpImageReceiptText(result) as Record<string, unknown>;
   const { content, structuredContent, isError, _meta } = whole;
   const envelope = {
     content: Array.isArray(content) ? content : [],

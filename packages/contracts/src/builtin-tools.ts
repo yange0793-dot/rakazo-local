@@ -19,6 +19,9 @@ export const FLEET_WRITE_TOOL_NAMES = FLEET_TOOL_NAMES.filter(
 export const FEEDBACK_KINDS = ["bug", "feedback"] as const;
 export const FEEDBACK_DESCRIPTION_MAX_LENGTH = 2_000;
 
+/** Page versions are stored as positive database integers. */
+export const PAGE_TOOL_VERSION_MAX = 2_147_483_647;
+
 /** Built-in tool names a bot may disable. Kept aligned with the adapter tool list. */
 export const BUILTIN_TOOL_NAMES = [
   "computer_observe",
@@ -46,7 +49,9 @@ export const BUILTIN_TOOL_NAMES = [
   "secret_request",
   "forget_secret",
   "render_plot",
+  "read_page",
   "save_page",
+  "preview_page",
   "generate_image",
   "generate_video",
   "add_mcp_server",

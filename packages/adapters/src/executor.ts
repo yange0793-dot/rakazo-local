@@ -212,6 +212,7 @@ import {
   saveRunTicketPendingCall,
   ticketEnvironment,
 } from "./run-ticket-state.js";
+import { applyExecutionDirective } from "./run-tool-request-scope.js";
 import {
   BUILTIN_AGENT_TOOL_NAMES,
   followUpsOffered,
@@ -1789,6 +1790,13 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
           settleRunningHelpers: settleHelpers,
           stopHeartbeatAfterCompletion,
         };
+        if (sourceMessage?.role === "user" && ctx.source.ownerAuthoredRun)
+          applyExecutionDirective(
+            ctx,
+            (sourceMessage.blocks as MessageBlock[])
+              .flatMap((block) => (block.kind === "text" ? [block.text] : []))
+              .join("\n"),
+          );
         if (fence > 1 && semanticMemory && !nonOwnerChatRun) {
           try {
             const recovered = await observedMemorySources(deps.prisma, run, context.signal);
@@ -2505,7 +2513,10 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
                   hasImages: Boolean(currentTurnImages?.length),
                 },
               );
-              ctx.state.steeringClaimed += claimed.filter((item) => item.origin === "user").length;
+              const humanSteering = claimed.filter((item) => item.origin === "user");
+              ctx.state.steeringClaimed += humanSteering.length;
+              for (const item of humanSteering)
+                applyExecutionDirective(ctx, item.historyText ?? "");
               if (
                 run.ticketId &&
                 deps.ticketBoardEnabled &&

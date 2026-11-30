@@ -274,7 +274,7 @@ export const MessageView = memo(function MessageView({
                     >
                       <ToolSteps
                         steps={block.steps}
-                        currentIndex={isLive ? block.steps.length - 1 : undefined}
+                        live={isLive}
                         limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
                       />
                     </ToolActivityDisclosure>

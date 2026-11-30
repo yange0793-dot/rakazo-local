@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 
 const publishMessage = vi.fn();
 vi.mock("./run-messages.js", async (importActual) => ({
@@ -61,8 +62,101 @@ const request = (args: Record<string, unknown>, nextApprovedTool?: string) =>
     fleetSummary: { title: string; lines: string[] } | undefined;
   };
 
+describe("read_page", () => {
+  it("reads the latest version in bounded chunks and continues on the same version after a save", async () => {
+    const saved = {
+      version: 2,
+      title: "Old title",
+      source: `${"x".repeat(7_900)}\u{1F680}${'\n\\"'.repeat(7_000)}`,
+    };
+    let latest = saved;
+    const findFirst = vi.fn(
+      async ({ select }: { select: { versions: { where?: { version: number } } } }) => ({
+        id: "page-1",
+        visibility: "link",
+        versions: [select.versions.where?.version === saved.version ? saved : latest],
+      }),
+    );
+    const ctx = {
+      deps: { prisma: { page: { findFirst } } },
+      run: { spaceId: "space-1", userId: "user-1" },
+      bot: { id: "bot-1" },
+      thread: { groupId: "group-1" },
+      secrets: [],
+      state: { tainted: false },
+    };
+    const read = async (args: Record<string, unknown>) =>
+      (await pageTools.read_page!(ctx as never, call({ pageId: "page-1", ...args }))) as {
+        version: number;
+        source: string;
+        nextOffset?: number;
+      };
+    const first = await read({});
+    expect(first).toMatchObject({ version: 2, offset: 0, title: "Old title", sharedByLink: true });
+    expect(ctx.state.tainted).toBe(true);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "page-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          OR: [{ botId: "bot-1" }, { groupId: "group-1" }],
+        },
+      }),
+    );
+    expect(first.nextOffset).toBeGreaterThan(0);
+    latest = { version: 3, title: "New title", source: "New source" };
+    let assembled = "";
+    for (let chunk = first; ; ) {
+      expect(JSON.stringify(chunk).length).toBeLessThan(TOOL_RESULT_TEXT_LIMIT);
+      expect(chunk.version).toBe(2);
+      expect(/\p{Surrogate}/u.test(chunk.source)).toBe(false);
+      assembled += chunk.source;
+      if (chunk.nextOffset === undefined) break;
+      expect(chunk.nextOffset).toBe(assembled.length);
+      expect(assembled.length).toBeLessThan(saved.source.length);
+      chunk = await read({ version: first.version, offset: chunk.nextOffset });
+    }
+    expect(assembled).toBe(saved.source);
+    await expect(read({})).resolves.toMatchObject({ version: 3, source: "New source" });
+  });
+
+  it("rejects an unpinned continuation, invalid arguments, and absent pages or versions", async () => {
+    const read = (args: Record<string, unknown>) =>
+      pageTools.read_page!(context({}), call({ pageId: "page-1", ...args }));
+    await expect(read({ offset: 1 })).resolves.toMatchObject({
+      error: expect.stringContaining("Pass the version"),
+    });
+    for (const args of [
+      { version: 0 },
+      { version: 2_147_483_648 },
+      { offset: -1 },
+      { offset: 0.5 },
+    ])
+      await expect(read(args)).resolves.toHaveProperty("error");
+    await expect(read({ version: 2 })).resolves.toMatchObject({
+      error: expect.stringContaining("belongs to this bot or chat"),
+    });
+    const unavailable = {
+      deps: { prisma: { page: { findFirst: async () => ({ versions: [] }) } } },
+      run: { spaceId: "space-1", userId: "user-1" },
+      bot: { id: "bot-1" },
+      thread: { groupId: null },
+    };
+    await expect(
+      pageTools.read_page!(unavailable as never, call({ pageId: "page-1", version: 2 })),
+    ).resolves.toEqual({ error: "No such saved page version." });
+  });
+});
+
 describe("save_page", () => {
   beforeEach(() => publishMessage.mockReset());
+
+  it("keeps the legacy help request", async () => {
+    await expect(pageTools.save_page!(context({}), call({ help: true }))).resolves.toEqual({
+      guide: expect.stringContaining("JSX"),
+    });
+  });
 
   it("keeps a saved page when its chat card cannot be posted, and says how to link it", async () => {
     publishMessage.mockRejectedValueOnce(new Error("run was cancelled"));

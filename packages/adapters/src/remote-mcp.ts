@@ -33,6 +33,7 @@ import {
   mcpToolVisibleToModel,
 } from "./mcp-app.js";
 import { limitMcpResponseBody } from "./mcp-response-limit.js";
+import { mcpToolResultWithoutImages } from "./mcp-tool-images.js";
 import type { ResolvedAddress, ResolveHostname } from "./network-address.js";
 import {
   createAddressCheckedLookup,
@@ -893,11 +894,32 @@ export function limitRemoteMcpPayload(value: unknown): unknown {
   const serialized = JSON.stringify(value);
   if (serialized === undefined) return value;
   if (Buffer.byteLength(serialized, "utf8") <= MAX_RESULT_BYTES) return value;
+
+  // Never clip a native image into a string. If the complete result is over budget,
+  // drop its images explicitly and apply the usual byte limit to the remaining text.
+  const withoutImages = mcpToolResultWithoutImages(value);
+  let text = serialized;
+  if (withoutImages) {
+    const { content, ...rest } = withoutImages;
+    const projected = {
+      content: [
+        {
+          type: "text",
+          text: "[MCP images omitted: the result exceeds the 1 MB transport budget.]",
+        },
+        ...content,
+      ],
+      ...rest,
+    };
+    text = JSON.stringify(projected);
+    if (Buffer.byteLength(text, "utf8") <= MAX_RESULT_BYTES) return projected;
+  }
   const bytes = Buffer.allocUnsafe(MAX_RESULT_BYTES);
-  const written = bytes.write(serialized, 0, MAX_RESULT_BYTES, "utf8");
+  const written = bytes.write(text, 0, MAX_RESULT_BYTES, "utf8");
   return {
     truncated: true,
     content: bytes.toString("utf8", 0, written),
+    ...(withoutImages?.isError === true ? { isError: true } : {}),
   };
 }
 

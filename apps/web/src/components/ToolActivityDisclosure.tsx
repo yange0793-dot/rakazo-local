@@ -20,11 +20,11 @@ export const LIVE_TOOL_STEP_WINDOW = 6;
 
 export function ToolSteps({
   steps,
-  currentIndex,
+  live = false,
   limit,
 }: {
   steps: readonly ToolStep[];
-  currentIndex?: number;
+  live?: boolean;
   /** Show only the last `limit` steps, with a count of the earlier ones above them. */
   limit?: number;
 }) {
@@ -42,7 +42,7 @@ export function ToolSteps({
         const succeeded = step.outcomes?.succeeded ?? 0;
         const failed = step.outcomes?.failed ?? 0;
         const stopped = step.outcomes?.stopped ?? 0;
-        const isCurrent = index === currentIndex && succeeded + failed + stopped < step.count;
+        const isCurrent = live && Boolean(step.running);
         const outcome = isCurrent
           ? "running"
           : failed
@@ -164,11 +164,7 @@ export function StandaloneToolActivity({
     <div className="flex justify-start" dir="ltr" data-testid="tool-activity-line">
       <div className="max-w-full min-w-0 ps-1">
         <ToolActivityDisclosure live={live} stepCount={stepCount} durationMs={durationMs}>
-          <ToolSteps
-            steps={steps}
-            currentIndex={live ? steps.length - 1 : undefined}
-            limit={live ? LIVE_TOOL_STEP_WINDOW : undefined}
-          />
+          <ToolSteps steps={steps} live={live} limit={live ? LIVE_TOOL_STEP_WINDOW : undefined} />
         </ToolActivityDisclosure>
       </div>
     </div>

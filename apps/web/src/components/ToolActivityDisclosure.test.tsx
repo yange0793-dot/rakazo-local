@@ -160,25 +160,31 @@ describe("ToolSteps", () => {
     ).toEqual(["succeeded", "failed", "stopped", "unknown"]);
   });
 
-  it("keeps only unfinished calls live even while the parent run is still working", () => {
-    const settled = renderToStaticMarkup(
-      <ToolSteps steps={[{ label: "Save", count: 1, outcomes: { failed: 1 } }]} currentIndex={0} />,
-    );
-    expect(settled).toContain('data-outcome="failed"');
-    expect(settled).not.toContain("rkPulse");
-    const running = renderToStaticMarkup(
+  it("uses reported activity, not the last row, and shows parallel calls as running", () => {
+    const html = renderToStaticMarkup(
       <ToolSteps
-        steps={[{ label: "Save", count: 2, outcomes: { succeeded: 1 } }]}
-        currentIndex={0}
+        steps={[
+          { label: "Save page", count: 2, running: 1, outcomes: { succeeded: 1 } },
+          { label: "Read page", count: 1, running: 1 },
+          { label: "Preview page", count: 1, outcomes: { failed: 1 } },
+          { label: "Earlier call with no receipt", count: 1 },
+        ]}
+        live
       />,
     );
-    expect(running).toContain('data-outcome="running"');
+    const node = document.createElement("div");
+    node.innerHTML = html;
+    expect(
+      [...node.querySelectorAll("[data-outcome]")].map((item) => item.getAttribute("data-outcome")),
+    ).toEqual(["running", "running", "failed", "unknown"]);
   });
 
   it("lists only the last steps and counts the earlier ones when limited", () => {
-    const steps = stepsOf(LIVE_TOOL_STEP_WINDOW + 3);
+    const steps = stepsOf(LIVE_TOOL_STEP_WINDOW + 3).map((step, index) =>
+      index === 8 ? { ...step, running: 1 } : step,
+    );
     const html = renderToStaticMarkup(
-      <ToolSteps steps={steps} currentIndex={steps.length - 1} limit={LIVE_TOOL_STEP_WINDOW} />,
+      <ToolSteps steps={steps} live limit={LIVE_TOOL_STEP_WINDOW} />,
     );
     expect(html).toContain("+3 earlier steps");
     for (const hidden of ["step-0<", "step-1<", "step-2<"]) expect(html).not.toContain(hidden);

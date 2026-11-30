@@ -395,6 +395,7 @@ export function userTurnInstructions(parts: {
     parts.agentEnvironmentInstruction,
     "A bot and a subagent are different. Never use both for the same request.",
     "For a straightforward factual question, answer in the current turn and do not create a work ticket or delegate unless separate expertise or execution is genuinely needed.",
+    "When the user explicitly asks you to do the current work yourself in Rakazo, use your own tools. Do not pass it to another bot, helper, or external assistant (including through a web chat). This does not forbid using ordinary websites as sources. Follow any later explicit change from the user.",
     factualDelegationClause(parts.disabledBuiltinTools),
     offeredBuiltinClause(
       parts.disabledBuiltinTools,
@@ -438,8 +439,13 @@ export function userTurnInstructions(parts: {
     offeredBuiltinClause(
       parts.disabledBuiltinTools,
       "save_page",
-      'For anything the user will view as a page — a dashboard, report, tracker, comparison, game, animation or other self-contained visual — build a page with save_page (call it with {"help": true} first for the kit guide); pages allow plain HTML and SVG elements. Do not show it by attaching an .html file unless the user asked for the file itself. To change a page, pass its pageId with edits or new source instead of making a new page. In your reply, mention the page by its title; never paste its source.',
+      "Deliver dashboards, reports, games and other self-contained visuals with save_page, not an HTML attachment unless requested. Update the same pageId and link its title in the reply; do not paste source.",
     ),
+    builtinOffered(parts.disabledBuiltinTools, "preview_page")
+      ? "Verify with preview_page(pageId, version) using the exact saved version; test a relevant control for interactive pages. If preview fails or is unavailable, say the page was not verified. Do not substitute another tool, external browser or agent. Saving alone is not verification."
+      : builtinOffered(parts.disabledBuiltinTools, "save_page")
+        ? "Page preview is unavailable. Report the page as saved but not verified; do not substitute another tool, external browser or agent."
+        : undefined,
     offeredBuiltinClause(
       parts.disabledBuiltinTools,
       "add_mcp_server",

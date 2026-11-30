@@ -1,6 +1,10 @@
+import type { BrowserActionDescription } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
+import type { RunContext } from "./run-context.js";
 import type { ToolRequest } from "./run-tool-request.js";
 import { prepareToolRequest } from "./run-tool-request.js";
+import { applyExecutionDirective, selfExecutionRefusal } from "./run-tool-request-scope.js";
+import { refusalCode } from "./tool-refusal.js";
 
 function ownBotUpdateCall() {
   const ctx = {
@@ -127,4 +131,78 @@ describe("private task tools after shared-channel messages", () => {
       }
     },
   );
+});
+
+function executionScopeFixture() {
+  const describeAction = vi.fn<() => BrowserActionDescription | undefined>();
+  const ctx = {
+    deps: {},
+    run: {},
+    bot: { id: "self" },
+    state: {},
+    providers: { browser: { describeAction } },
+    computer: { lazy: { ready: { id: "computer" } }, stored: {} },
+    context: {},
+  } as unknown as RunContext;
+  const prepare = (name: string, args = {}, nextApprovedTool?: string) =>
+    prepareToolRequest(ctx, { name, args, executionId: "call", nextApprovedTool } as ToolRequest);
+  return { ctx, describeAction, prepare };
+}
+
+describe("preparing tools for explicitly self-executed turns", () => {
+  it.each(["我要你自己做，别派出去了", "我就要你自己在 rakazo 这里做，你之前那个版本怎么做的？"])(
+    "refuses delegation before execution: %s",
+    async (message) => {
+      const { ctx, prepare } = executionScopeFixture();
+      applyExecutionDirective(ctx, message);
+      for (const name of [
+        "run_subagent",
+        "spawn_bot",
+        "message_bot",
+        "handoff_to_bot",
+        "message_agent",
+        "cloud_agent_launch",
+        "cloud_agent_reply",
+      ]) {
+        const result = await prepare(name);
+        expect(refusalCode(result)).toBe("user_requested_self_execution");
+      }
+      const replay = await prepare("cloud_agent_launch", {}, "cloud_agent_launch");
+      expect(refusalCode(replay)).toBe("user_requested_self_execution");
+      expect(refusalCode(await prepare("ticket_update", { ownerBotId: "peer" }))).toBe(
+        "user_requested_self_execution",
+      );
+      await expect(prepare("ticket_create", { ownerBotId: "self" })).resolves.toBeUndefined();
+      await expect(prepare("cloud_agent_status")).resolves.toBeUndefined();
+      await expect(prepare("web_fetch")).resolves.toBeUndefined();
+      await expect(prepare("browser_navigate")).resolves.toBeUndefined();
+    },
+  );
+
+  it("keeps scope within the attempt and lets a later explicit user instruction change it", async () => {
+    const { ctx, prepare } = executionScopeFixture();
+    applyExecutionDirective(ctx, "你自己做过这个页面吗？上次我说“我要你自己做，别派出去了”。");
+    await expect(prepare("run_subagent")).resolves.toBeUndefined();
+
+    applyExecutionDirective(ctx, "我要你自己做，别派出去了");
+    applyExecutionDirective(ctx, "交给用户决定是否公开。");
+    applyExecutionDirective(ctx, "现在可以派给别人吗？");
+    expect(refusalCode(await prepare("run_subagent"))).toBe("user_requested_self_execution");
+    await expect(executionScopeFixture().prepare("run_subagent")).resolves.toBeUndefined();
+
+    applyExecutionDirective(ctx, "现在可以派给研究员做。");
+    await expect(prepare("run_subagent")).resolves.toBeUndefined();
+  });
+
+  it("only blocks the observed assistant composer, not ordinary websites or reading the chat", async () => {
+    const { ctx, describeAction, prepare } = executionScopeFixture();
+    const steps = [{ kind: "click" as const, role: "button", name: "Send message" }];
+    const args = { actions: [{ kind: "click", ref: "send", label: "Not a chat" }] };
+    applyExecutionDirective(ctx, "我要你自己做，别派出去了。");
+    describeAction.mockReturnValue({ url: "https://example.test/contact", steps });
+    expect(selfExecutionRefusal(ctx, "browser_act", args)).toBeUndefined();
+    describeAction.mockReturnValue({ url: "https://gemini.google.com/app/test", steps });
+    expect(refusalCode(await prepare("browser_act", args))).toBe("user_requested_self_execution");
+    await expect(prepare("browser_snapshot", { view: "reply" })).resolves.toBeUndefined();
+  });
 });

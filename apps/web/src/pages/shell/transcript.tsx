@@ -12,8 +12,8 @@ import {
   expandPeerReplies,
   groupVoiceChats,
   isPeerReceiptBlocks,
-  liveActivityLine,
   liveMessageComposing,
+  liveThreadActivity,
   peerExchangeLines,
   projectBotMentions,
   projectMessageReactions,
@@ -253,8 +253,11 @@ export const Transcript = memo(function Transcript({
   );
   const separatorIds = timeSeparatorIds(shownMessages);
   const unreadDividerId = unreadDividerMessageId(shownMessages, unreadAfterSeq, olderCursor, meId);
+  const activity = liveThreadActivity(messages);
   const workingLabel =
-    liveActivityLine(messages) ?? (workingRoutine ? t`Running ${workingRoutine}…` : t`Working…`);
+    activity?.kind === "thinking"
+      ? `${t`Thinking`}…`
+      : (activity?.text ?? (workingRoutine ? t`Running ${workingRoutine}…` : t`Working…`));
   const [quoteDraft, setQuoteDraft] = useState<{
     message: ThreadMessage;
     text: string;

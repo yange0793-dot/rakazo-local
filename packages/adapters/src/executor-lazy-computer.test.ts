@@ -39,6 +39,8 @@ async function runRoutine(
     attachments?: "file" | "image";
     steering?: boolean;
     steeringAfterFirst?: boolean;
+    sourceText?: string;
+    steeringText?: { text: string; origin: "user" | "member" };
     copyFailureOnce?: boolean;
     parallel?: boolean;
     priorSetupFailures?: number;
@@ -58,6 +60,7 @@ async function runRoutine(
     mimeType: options.attachments === "image" ? "image/png" : "text/plain",
     size: 4,
   };
+  const userSource = options.sourceText !== undefined || (options.attachments && !options.steering);
   const run = {
     id: "run-1",
     botId: "bot-1",
@@ -66,8 +69,8 @@ async function runRoutine(
     spaceId: "space-1",
     userId: "user-1",
     status: "queued" as string,
-    trigger: options.attachments && !options.steering ? "user" : "routine",
-    sourceMessageId: options.attachments && !options.steering ? "message-1" : null,
+    trigger: userSource ? "user" : "routine",
+    sourceMessageId: userSource ? "message-1" : null,
     routineId: "routine-1",
     retryOfRunId: null,
     leaseOwner: null as string | null,
@@ -212,7 +215,17 @@ async function runRoutine(
             ]
           : [],
       ),
-      findUnique: vi.fn(async () => null),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        where.id === run.sourceMessageId && options.sourceText !== undefined
+          ? {
+              id: where.id,
+              threadId: run.threadId,
+              authorUserId: run.userId,
+              role: "user",
+              blocks: [{ kind: "text", text: options.sourceText }],
+            }
+          : null,
+      ),
       findFirst: vi.fn(async () => null),
       count: vi.fn(async () => 0),
     },
@@ -279,7 +292,13 @@ async function runRoutine(
   const events = {
     append: vi.fn(async () => undefined),
     claimSteering: vi.fn(async () => [
-      { id: "steering-1", messageId: "message-2", text: "Look at this", blocks: [attachment] },
+      {
+        id: "steering-1",
+        messageId: "message-2",
+        text: "Look at this",
+        ...options.steeringText,
+        blocks: options.steeringText ? [] : [attachment],
+      },
     ]),
     finalizeRun,
     pauseRunForTakeover: vi.fn(async () =>
@@ -847,6 +866,45 @@ describe("run computer provisioning", () => {
     expect(finalizeRun).not.toHaveBeenCalled();
     expect(run.status).toBe("cancelled");
     expect(continueJobs(enqueue)).toEqual([]);
+  });
+});
+
+describe("self-execution in the current run", () => {
+  it("keeps the original person's restriction despite another member's steering", async () => {
+    const { finalizeRun, toolResults } = await runRoutine(
+      [
+        { name: "run_subagent", args: { name: "helper", task: "Build the page." } },
+        { name: "message_agent", args: { address: "bot-2", message: "Build the page." } },
+      ],
+      {
+        sourceText: "我就要你自己在 rakazo 这里做，你之前那个版本怎么做的？",
+        steeringAfterFirst: true,
+        steeringText: { text: "现在可以派给研究员做。", origin: "member" },
+      },
+    );
+    expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ outcome: "completed" }));
+    expect(toolResults).toEqual(
+      Array.from({ length: 2 }, () => ({
+        error: expect.stringContaining("yourself in Rakazo"),
+      })),
+    );
+    expect(provisionComputer).not.toHaveBeenCalled();
+  });
+
+  it("applies new human steering before the next delegation", async () => {
+    const { finalizeRun, toolResults } = await runRoutine(
+      [
+        { name: "list_files", args: {} },
+        { name: "handoff_to_bot", args: { message: "Build the page." } },
+      ],
+      {
+        sourceText: "Build a page.",
+        steeringAfterFirst: true,
+        steeringText: { text: "我要你自己做，别派出去了", origin: "user" },
+      },
+    );
+    expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ outcome: "completed" }));
+    expect(toolResults[1]).toEqual({ error: expect.stringContaining("yourself in Rakazo") });
   });
 });
 

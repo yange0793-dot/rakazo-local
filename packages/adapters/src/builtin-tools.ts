@@ -14,6 +14,7 @@ import {
   HISTORY_SEARCH_KINDS,
   LOGIN_FIELD_LIMIT,
   ManagedWorkDependencySchema,
+  PAGE_TOOL_VERSION_MAX,
   PAID_REQUEST_METHODS,
   PURCHASE_CARD_FIELDS,
   SEMANTIC_RECALL_DEFAULT_LIMIT,
@@ -744,14 +745,30 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
-    name: "save_page",
+    name: "read_page",
     description:
-      'Make a page the user opens from the chat: a dashboard, report, tracker, comparison, game, animation or any other self-contained visual. Pass the page as JSX source written against the Rakazo page kit; plain HTML and SVG elements are allowed for custom visuals, and an attached .html file is not a substitute. Call with {"help": true} first for the kit guide. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink is a page the user shared: anyone with its link sees each save at once.',
+      "Read saved JSX. Omit version for latest; continue with the returned version and nextOffset as offset.",
     inputSchema: {
       type: "object",
       properties: {
-        help: { type: "boolean", description: "Return the page kit guide instead of saving." },
-        pageId: { type: "string", description: "The page to read or update." },
+        pageId: { type: "string" },
+        version: { type: "integer", minimum: 1, maximum: PAGE_TOOL_VERSION_MAX },
+        offset: { type: "integer", minimum: 0, description: "Zero-based source offset." },
+      },
+      required: ["pageId"],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: "save_page",
+    description:
+      'Save self-contained JSX with one default component export. HTML/SVG allowed; imports: react and rakazo/page only. Use read_page for source. Call {"help":true} only when you need the kit guide.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        help: { type: "boolean", description: "Return the kit guide." },
+        pageId: { type: "string", description: "Page to update; alone reads (legacy)." },
         title: { type: "string", description: "Page title; required for a new page." },
         source: { type: "string", description: "The whole page as JSX." },
         edits: {
@@ -765,6 +782,23 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
       },
     },
+  },
+  {
+    name: "preview_page",
+    description:
+      "Verify an exact saved page version. Optionally test a button in its isolated preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: { type: "string" },
+        version: { type: "integer", minimum: 1, maximum: PAGE_TOOL_VERSION_MAX },
+        controlLabel: { type: "string", description: "Exact accessible button name." },
+        viewport: { type: "string", enum: ["desktop", "mobile"] },
+      },
+      required: ["pageId", "version"],
+      additionalProperties: false,
+    },
+    readOnly: true,
   },
   {
     name: "add_mcp_server",

@@ -1,3 +1,4 @@
+import { outsideRunToolRequiresApproval, toolRequiresApproval } from "@rakazo/core";
 import { describe, expect, it } from "vitest";
 import {
   CORE_BUILTIN_TOOL_NAMES,
@@ -37,12 +38,15 @@ describe("built-in tool bridge", () => {
       "find_tool",
       "list_files",
       "message_user",
+      "preview_page",
       "read_file",
       "read_history",
+      "read_page",
       "remember",
       "request_secret",
       "request_takeover",
       "run_subagent",
+      "save_page",
       "schedule_create",
       "schedule_list",
       "search_history",
@@ -60,10 +64,37 @@ describe("built-in tool bridge", () => {
     // read_file takes a line range; ask_user carries the content being decided about;
     // search_history lists earlier tool work by kind without a keyword;
     // skill_read adds saved-skill identity, revision inspection and project/family scope.
-    expect(definitionBytes(listed)).toBeLessThanOrEqual(33_300);
+    expect(definitionBytes(listed)).toBeLessThanOrEqual(34_800);
     expect(deferred.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["render_plot", "create_space", "generate_secret", "scratchpad_add"]),
     );
+  });
+
+  it("offers page tools directly with a shared version bound and a required preview version", () => {
+    const { listed, deferred } = partitionTools(ownerChat);
+    const read = listed.find((tool) => tool.name === "read_page");
+    const preview = listed.find((tool) => tool.name === "preview_page");
+    expect(read).toMatchObject({ readOnly: true, inputSchema: { required: ["pageId"] } });
+    expect(preview).toMatchObject({
+      readOnly: true,
+      inputSchema: {
+        properties: {
+          version: { type: "integer", minimum: 1, maximum: 2_147_483_647 },
+          viewport: { enum: ["desktop", "mobile"] },
+        },
+        required: ["pageId", "version"],
+      },
+    });
+    expect(
+      (preview?.inputSchema.properties as Record<string, unknown> | undefined)?.version,
+    ).toEqual((read?.inputSchema.properties as Record<string, unknown> | undefined)?.version);
+    expect(
+      findTools(deferred, { names: ["read_page", "save_page", "preview_page"] }).tools,
+    ).toHaveLength(0);
+    for (const name of ["read_page", "preview_page"]) {
+      expect(toolRequiresApproval(name, false)).toBe(false);
+      expect(outsideRunToolRequiresApproval("webhook", name)).toBe(false);
+    }
   });
 
   it("names only real built-ins as core", () => {

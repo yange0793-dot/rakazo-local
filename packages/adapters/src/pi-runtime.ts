@@ -109,6 +109,29 @@ import {
 import { midTaskMessageFromPrompt, midTaskMessagePrompt } from "./user-progress.js";
 
 const running = new Map<string, { controller: AbortController; work: Promise<void> }>();
+
+/** A provider may silently drop tool images; the next answer must not treat them as seen. */
+function contextWithToolImageAvailability(ctx: Context, model: Model<Api>): Context {
+  if (model.input.includes("image")) return ctx;
+  let changed = false;
+  const messages = ctx.messages.map((message): Message => {
+    if (message.role !== "toolResult" || !message.content.some((part) => part.type === "image"))
+      return message;
+    changed = true;
+    return {
+      ...message,
+      content: [
+        ...message.content.filter((part) => part.type !== "image"),
+        {
+          type: "text",
+          text: "[Tool image not sent: this model does not accept images. Use the tool's text observations only; do not claim to have inspected the image.]",
+        },
+      ],
+    };
+  });
+  return changed ? { ...ctx, messages } : ctx;
+}
+
 // Some OpenAI-compatible models return EOS immediately after a tool result
 // instead of taking another assistant turn. A bounded internal follow-up keeps
 // that provider quirk from making a long task look complete after one step.
@@ -452,11 +475,12 @@ export class PiAgentRuntime implements AgentRuntime {
             if (hasCurrentImages && !target.model.input.includes("image")) {
               throw new Error(MODEL_IMAGE_INPUT_ERROR);
             }
+            const modelContext = contextWithToolImageAvailability(ctx, target.model);
             return withPiThinkingActivity(
               reliableModelStream(
                 target.models,
                 target.model,
-                ctx,
+                modelContext,
                 withCloudflareAuth(target.config, options),
                 target.config.maxTokens,
                 () => target.credentials?.accessToken ?? target.apiKey,
@@ -482,7 +506,7 @@ export class PiAgentRuntime implements AgentRuntime {
                   return observedPiStream(
                     target.models,
                     target.model,
-                    ctx,
+                    modelContext,
                     preparedOptions,
                     (event) => queue.push(event),
                     target.config.callObserver ?? this.modelCallObserver,

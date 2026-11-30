@@ -1,4 +1,5 @@
 import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
+import { hasThinkingActivityMarker, PageToolOperation } from "@rakazo/contracts";
 import {
   cloudAgentAttachmentsFromPayload,
   cloudAgentBlockFromPayload,
@@ -23,7 +24,7 @@ export function projectMessages(
 ): ThreadMessage[] {
   const messages: ThreadMessage[] = [];
   type LiveProjection = {
-    blocks: MessageBlock[];
+    content: LiveMessageContent;
     meta: {
       id: string;
       threadId: string;
@@ -41,7 +42,7 @@ export function projectMessages(
     const existing = liveById.get(id);
     if (existing) return existing;
     const projection: LiveProjection = {
-      blocks: [],
+      content: { blocks: [] },
       meta: {
         id,
         threadId: event.threadId,
@@ -70,9 +71,12 @@ export function projectMessages(
     const createdAt =
       typeof event.createdAt === "string" ? event.createdAt : event.createdAt.toISOString();
     if (event.type === "thread.message.created") {
-      clearLive(event);
       const role = (payload.role as ThreadMessage["role"]) ?? "bot";
       const blocks = (payload.blocks as MessageBlock[]) ?? [];
+      const live = liveById.get(progressMessageId(event));
+      const retained = live && liveAfterMessage(live.content, blocks, payload.clientNonce);
+      if (!retained) clearLive(event);
+      else live.content = retained;
       for (const block of blocks) {
         if (block.kind === "subagent") {
           durableSubagents.add(block.agentId);
@@ -107,23 +111,10 @@ export function projectMessages(
       }
       continue;
     }
-    if (event.type === "thread.progress") {
+    const update = liveMessageUpdateFromEvent({ ...event, payload });
+    if (update) {
       const live = liveProjection(event, createdAt);
-      live.blocks = reduceLiveMessageBlocks(live.blocks, { type: "progress", payload });
-      live.meta = {
-        ...live.meta,
-        seq: event.seq,
-        botId: event.botId ?? undefined,
-        createdAt,
-      };
-      continue;
-    }
-    if (event.type === "agent.tool.called") {
-      const live = liveProjection(event, createdAt);
-      live.blocks = reduceLiveMessageBlocks(live.blocks, {
-        type: "tool",
-        name: String(payload.name ?? ""),
-      });
+      live.content = reduceLiveMessage(live.content, update);
       live.meta = {
         ...live.meta,
         seq: event.seq,
@@ -154,13 +145,7 @@ export function projectMessages(
       });
       continue;
     }
-    if (
-      event.type === "run.completed" ||
-      event.type === "run.failed" ||
-      event.type === "run.cancelled"
-    ) {
-      clearLive(event);
-    }
+    if (stopsRunHelpers(event)) clearLive(event);
   }
   let helpers = [...liveSubagents.values()];
   if (runs) {
@@ -171,13 +156,14 @@ export function projectMessages(
   }
   for (const live of helpers) messages.push(live);
   for (const live of liveById.values()) {
-    if (live.blocks.length > 0) {
+    const content = liveMessageRowContent(live.content);
+    if (content.blocks.length > 0) {
       messages.push({
         id: live.meta.id,
         threadId: live.meta.threadId,
         seq: live.meta.seq,
         role: "bot",
-        blocks: live.blocks,
+        ...content,
         botId: live.meta.botId,
         runId: live.meta.runId,
         createdAt: live.meta.createdAt,
@@ -307,13 +293,213 @@ function clampRunFailure(message: string): string {
     : message;
 }
 
-export type LiveMessageUpdate =
-  | { type: "progress"; payload: Record<string, unknown> | undefined }
+type LiveBlockUpdate =
+  | { type: "progress"; payload: Record<string, unknown> }
   | { type: "tool"; name: string };
+
+type LiveMessageContent = Pick<ThreadMessage, "blocks" | "liveActivity">;
+type LiveToolExecution = NonNullable<ThreadMessage["liveActivity"]>["executions"][number];
+type LiveMessageUpdate =
+  | Extract<LiveBlockUpdate, { type: "progress" }>
+  | { type: "called"; name: string; executionId?: string; operation?: PageToolOperation }
+  | { type: "completed"; executionId: string; status: "succeeded" | "failed" | "paused" }
+  | { type: "thinking"; active: boolean };
+
+export function liveMessageUpdateFromEvent(event: {
+  type: string;
+  runId?: string | null;
+  payload?: Record<string, unknown>;
+}): LiveMessageUpdate | undefined {
+  const payload = event.payload ?? {};
+  if (event.type === "thread.progress") return { type: "progress", payload };
+  if (event.type === "agent.tool.called") {
+    const operation =
+      typeof payload.operation === "string" ? PageToolOperation.safeParse(payload.operation) : null;
+    return {
+      type: "called",
+      name: typeof payload.name === "string" ? payload.name : "",
+      executionId: typeof payload.executionId === "string" ? payload.executionId : undefined,
+      operation: operation?.success ? operation.data : undefined,
+    };
+  }
+  if (event.type === "agent.tool.completed" && typeof payload.executionId === "string") {
+    const { outcome } = payload;
+    if (outcome === "succeeded" || outcome === "error" || outcome === "paused")
+      return {
+        type: "completed",
+        executionId: payload.executionId,
+        status: outcome === "error" ? "failed" : outcome,
+      };
+  }
+  if (
+    event.type === "thread.meta" &&
+    event.runId &&
+    hasThinkingActivityMarker(payload) &&
+    typeof payload.activity.thinking === "boolean"
+  )
+    return { type: "thinking", active: payload.activity.thinking };
+}
+
+export function pageToolStepName(operation: PageToolOperation): string {
+  return operation === "kit" ? "read_page_kit" : `${operation}_page`;
+}
+
+/** Page cards and tagged mid-turn narration are not the reply that ends the live tool trail. */
+export function liveAfterMessage(
+  current: LiveMessageContent,
+  blocks: readonly MessageBlock[],
+  nonce: unknown,
+): LiveMessageContent | undefined {
+  if (blocks.length > 0 && blocks.every((block) => block.kind === "page")) return current;
+  if (typeof nonce === "string" && nonce.startsWith("user-progress:"))
+    return reduceLiveMessage(current, { type: "progress", payload: { reset: true } });
+}
+
+export function reduceLiveMessage(
+  current: LiveMessageContent,
+  update: LiveMessageUpdate,
+): LiveMessageContent {
+  let { blocks } = current;
+  let executions = current.liveActivity?.executions ?? [];
+  let thinking = current.liveActivity?.thinking ?? false;
+  if (update.type === "called" || update.type === "completed") {
+    const index = update.executionId
+      ? executions.findIndex((call) => call.executionId === update.executionId)
+      : -1;
+    const existing = executions[index];
+    if (update.type === "called") {
+      if (existing?.position !== undefined) return current;
+      const operation =
+        update.operation ??
+        (update.name === "read_page"
+          ? "read"
+          : update.name === "preview_page"
+            ? "preview"
+            : undefined);
+      const name = operation
+        ? pageToolStepName(operation)
+        : update.name === "save_page"
+          ? "page_tool"
+          : update.name;
+      const position = blocks.reduce(
+        (count, block) =>
+          count +
+          (block.kind === "steps"
+            ? block.steps.reduce((total, step) => total + step.count, 0)
+            : block.kind === "progress"
+              ? (block.pendingToolNames?.length ?? 0)
+              : 0),
+        0,
+      );
+      const tail = blocks.at(-1);
+      if (tail?.kind === "progress" && tail.activity) {
+        // Provider status is not a sentence the model needs to finish.
+        blocks = [...(tail.pendingToolNames ?? []), name].reduce(
+          appendToolCallSegment,
+          blocks.slice(0, -1),
+        );
+        if (tail.text && !operation)
+          blocks.push({ kind: "progress", text: tail.text, activity: true });
+      } else {
+        blocks = reduceLiveMessageBlocks(blocks, { type: "tool", name });
+      }
+      // A call persisted after its completion is already over; it must not interrupt thinking.
+      if (!existing) thinking = false;
+      if (update.executionId)
+        executions = [
+          ...executions.filter((_, i) => i !== index),
+          {
+            executionId: update.executionId,
+            position,
+            operation,
+            status: existing?.status ?? "running",
+          },
+        ];
+    } else {
+      if (existing?.status === "succeeded" || existing?.status === "failed") return current;
+      const currentCall = executions.findLast((call) => call.status === "running");
+      executions = existing
+        ? executions.map((call, i) => (i === index ? { ...call, status: update.status } : call))
+        : [...executions, { executionId: update.executionId, status: update.status }];
+      if (existing && existing === currentCall) {
+        const tail = blocks.at(-1);
+        if (tail?.kind === "progress" && tail.activity)
+          blocks = reduceLiveMessageBlocks(blocks, {
+            type: "progress",
+            payload: { text: "", activity: true },
+          });
+      }
+    }
+  } else {
+    const text =
+      update.type === "progress" ? (update.payload.delta ?? update.payload.text) : undefined;
+    const toolsEnded =
+      update.type === "progress" && update.payload.activity === true && text === "";
+    const writing =
+      update.type === "progress" &&
+      update.payload.streaming === true &&
+      update.payload.activity !== true &&
+      typeof text === "string" &&
+      text.trim().length > 0;
+    if (update.type === "thinking") thinking = update.active;
+    if (writing) thinking = false;
+    if ((update.type === "thinking" && update.active) || writing || toolsEnded) {
+      // The next model phase may reach the client before the separate audit write.
+      // Leave its outcome unknown until the completion actually arrives.
+      executions = executions.map((call) =>
+        call.status === "running" ? { ...call, status: "unknown" } : call,
+      );
+    }
+    if (update.type === "progress") blocks = reduceLiveMessageBlocks(blocks, update);
+  }
+  if (!executions.length && !thinking) return { blocks };
+  return {
+    liveActivity: { executions, ...(thinking ? { thinking: true } : {}) },
+    blocks: executions.length ? annotateLiveToolSteps(blocks, executions) : blocks,
+  };
+}
+
+function annotateLiveToolSteps(
+  blocks: MessageBlock[],
+  executions: readonly LiveToolExecution[],
+): MessageBlock[] {
+  const byPosition = new Map(executions.map((call) => [call.position, call.status]));
+  let position = 0;
+  return blocks.map((block) => {
+    if (block.kind !== "steps") return block;
+    const steps = block.steps.map((step) => {
+      let running = 0;
+      let tracked = false;
+      const outcomes: NonNullable<ToolStep["outcomes"]> = {};
+      for (let i = 0; i < step.count; i += 1) {
+        const status = byPosition.get(position++);
+        tracked ||= status !== undefined;
+        if (status === "running") running += 1;
+        if (status === "succeeded" || status === "failed")
+          outcomes[status] = (outcomes[status] ?? 0) + 1;
+      }
+      if (!tracked) return step;
+      const { outcomes: _outcomes, running: _running, ...rest } = step;
+      return {
+        ...rest,
+        ...(running > 0 ? { running } : {}),
+        ...(Object.keys(outcomes).length > 0 ? { outcomes } : {}),
+      };
+    });
+    return { ...block, steps };
+  });
+}
+
+/** The snapshot reader only retains live rows with a progress or steps block. */
+export function liveMessageRowContent(content: LiveMessageContent): LiveMessageContent {
+  return content.liveActivity && content.blocks.length === 0
+    ? { ...content, blocks: [{ kind: "progress", text: "", activity: true }] }
+    : content;
+}
 
 export function reduceLiveMessageBlocks(
   current: readonly MessageBlock[],
-  update: LiveMessageUpdate,
+  update: LiveBlockUpdate,
 ): MessageBlock[] {
   // A reset drops the text streamed so far (it will not be in the reply) and keeps the steps,
   // including tools still waiting on that text to finish its sentence.
@@ -383,13 +569,37 @@ export function liveMessageComposing(blocks: readonly MessageBlock[]): boolean {
   );
 }
 
-/** The tool status line the newest live message is showing ("Searching the web: …"), if any. */
+const PAGE_TOOL_ACTIVITY: Record<PageToolOperation, string> = {
+  kit: "Reading the page kit",
+  read: "Reading the page",
+  save: "Saving the page",
+  preview: "Previewing the page",
+};
+
+/** The newest live phase worth showing in the existing working footer. */
+export function liveThreadActivity(
+  messages: readonly (Pick<ThreadMessage, "id" | "liveActivity"> & {
+    blocks: readonly MessageBlock[];
+  })[],
+): { kind: "thinking" } | { kind: "tool"; text: string } | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const live = messages[i];
+    if (!live?.id.startsWith("progress:")) continue;
+    const active = live.liveActivity?.executions.findLast((call) => call.status === "running");
+    if (active?.operation) return { kind: "tool", text: PAGE_TOOL_ACTIVITY[active.operation] };
+    if (live.liveActivity?.thinking) return { kind: "thinking" };
+    if (!active && live.liveActivity?.executions.length) continue;
+    const tail = live.blocks.at(-1);
+    if (tail?.kind === "progress" && tail.activity && tail.text.trim())
+      return { kind: "tool", text: tail.text.trim() };
+  }
+}
+
 export function liveActivityLine(
-  messages: readonly { id: string; blocks: readonly MessageBlock[] }[],
+  messages: Parameters<typeof liveThreadActivity>[0],
 ): string | undefined {
-  const live = messages.findLast((message) => message.id.startsWith("progress:"));
-  const tail = live?.blocks.at(-1);
-  return (tail?.kind === "progress" && tail.activity && tail.text.trim()) || undefined;
+  const activity = liveThreadActivity(messages);
+  return activity?.kind === "tool" ? activity.text : undefined;
 }
 
 export type ToolStepOutcome = "succeeded" | "failed" | "stopped";

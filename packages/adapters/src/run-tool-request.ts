@@ -45,6 +45,7 @@ import {
   isSubagentToolExecution,
 } from "./run-effects.js";
 import { fleetPrepareDeps } from "./run-model.js";
+import { selfExecutionRefusal } from "./run-tool-request-scope.js";
 import { BUILTIN_AGENT_TOOL_NAMES, FLEET_WRITE_TOOL_NAMES_SET } from "./run-tool-selection.js";
 import { holdSharedPageSave } from "./run-tools-pages.js";
 import { scheduleCreateRefusal } from "./run-tools-tasks.js";
@@ -315,6 +316,8 @@ export async function prepareToolRequest(
   const { deps, run, bot } = ctx;
   const { name, executionId, nextApprovedTool } = request;
   let { args } = request;
+  const routeRefusal = selfExecutionRefusal(ctx, name, args);
+  if (routeRefusal) return routeRefusal;
   if (
     (SCHEDULE_TOOL_NAMES.has(name) || SKILL_TOOL_NAMES.has(name)) &&
     (ctx.source.messagingChannelRun ||

@@ -12,10 +12,52 @@ const viewports = [
   { name: "mobile-390x844", width: 390, height: 844 },
 ];
 
-async function openThread(page: Page, phase: "live" | "done") {
-  await page.goto(`${fixture}?view=thread&phase=${phase}`);
+async function openThread(
+  page: Page,
+  phase: "live" | "done" | "page-running" | "page-thinking",
+  locale: "en" | "zh-CN" = "en",
+) {
+  await page.goto(`${fixture}?view=thread&phase=${phase}&locale=${locale}`);
   await expect(page.getByTestId("message-user-bubble")).toBeVisible();
 }
+
+test("the page tool stops pulsing when the model resumes thinking", async ({ page }, testInfo) => {
+  await seedToolActivityOn(page);
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await openThread(page, "page-running");
+    const rows = page.getByTestId("tool-rows");
+    await expect(rows).toContainText("Read page kit");
+    await expect(rows.locator("[data-outcome=succeeded]")).toHaveCount(2);
+    await expect(rows.locator("[data-outcome=running]")).toHaveCount(1);
+    await expect(page.getByRole("status").filter({ hasText: "Saving the page" })).toBeVisible();
+    await captureScreenshot(page, testInfo, `page-running-${viewport.name}`);
+
+    await openThread(page, "page-thinking");
+    await expect(rows.locator("[data-outcome=succeeded]")).toHaveCount(3);
+    await expect(rows.locator("[data-outcome=running]")).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "Thinking…" })).toBeVisible();
+    await expect(page.getByText("Saving the page")).toHaveCount(0);
+    await expect(page.locator("body")).toHaveJSProperty("scrollWidth", viewport.width);
+    await captureScreenshot(page, testInfo, `page-thinking-${viewport.name}`);
+  }
+});
+
+test("page activity uses readable labels in Simplified Chinese", async ({ page }) => {
+  await seedToolActivityOn(page);
+  await openThread(page, "page-running", "zh-CN");
+  const rows = page.getByTestId("tool-rows");
+  for (const label of ["Read page kit", "Read page", "Save page"]) {
+    await expect(rows.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(rows.getByRole("img", { name: "运行中" })).toHaveCount(1);
+  await expect(page.getByRole("status").filter({ hasText: "Saving the page" })).toBeVisible();
+
+  await openThread(page, "page-thinking", "zh-CN");
+  await expect(rows.getByRole("img", { name: "成功" })).toHaveCount(3);
+  await expect(rows.getByRole("img", { name: "运行中" })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "思考…" })).toBeVisible();
+});
 
 /** Cards stay hidden until this browser saved "on". Seed only when a test needs them visible. */
 async function seedToolActivityOn(page: Page) {

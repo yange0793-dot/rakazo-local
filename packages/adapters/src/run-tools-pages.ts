@@ -1,9 +1,10 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { PAGE_TITLE_MAX_LENGTH, PageTitleSchema } from "@rakazo/contracts";
+import { PAGE_TITLE_MAX_LENGTH, PAGE_TOOL_VERSION_MAX, PageTitleSchema } from "@rakazo/contracts";
 import { CARD_TITLE_ESCAPED_CHARACTERS, containsSecret, redactSecrets } from "@rakazo/core";
 import { isUniqueViolation } from "@rakazo/db";
 import { checkPageSource, PAGE_KIT_GUIDE } from "@rakazo/page-kit/validate";
 import { MAX_APPROVAL_DETAIL_LENGTH } from "./approval-ask.js";
+import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 import type { RunContext } from "./run-context.js";
 import { bypassesApprovals } from "./run-context.js";
 import { publishMessage } from "./run-messages.js";
@@ -12,6 +13,7 @@ import type { ToolRequest } from "./run-tool-request.js";
 import { argumentGiven } from "./update-bot-patch.js";
 
 const MAX_EDITS = 50;
+const PAGE_READ_RESULT_LIMIT = TOOL_RESULT_TEXT_LIMIT - 4_000;
 
 type PageEdit = { find: string; replace: string };
 
@@ -55,7 +57,7 @@ function parseEdits(value: unknown): PageEdit[] | string {
  * A bot reaches its own pages and its group's pages, from any of its chats or routines; another
  * bot's page answers as if it did not exist, since its source may hold that chat's text.
  */
-function reachablePage(ctx: RunContext, pageId: string) {
+export function reachablePage(ctx: RunContext, pageId: string) {
   const { run, bot, thread } = ctx;
   return {
     id: pageId,
@@ -63,6 +65,71 @@ function reachablePage(ctx: RunContext, pageId: string) {
     userId: run.userId,
     OR: thread.groupId ? [{ botId: bot.id }, { groupId: thread.groupId }] : [{ botId: bot.id }],
   };
+}
+
+async function readPage(ctx: RunContext, { pageId, version, offset = 0 }: ToolCall["args"]) {
+  if (typeof pageId !== "string" || !pageId.trim()) return { error: "pageId is required." };
+  if (
+    version !== undefined &&
+    (typeof version !== "number" ||
+      !Number.isInteger(version) ||
+      version < 1 ||
+      version > PAGE_TOOL_VERSION_MAX)
+  ) {
+    return { error: "version must be a positive integer." };
+  }
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
+    return { error: "offset must be a nonnegative integer." };
+  if (offset > 0 && version === undefined)
+    return { error: "Pass the version returned by read_page when continuing at an offset." };
+
+  const page = await ctx.deps.prisma.page.findFirst({
+    where: reachablePage(ctx, pageId),
+    select: {
+      id: true,
+      visibility: true,
+      versions: {
+        ...(version === undefined ? {} : { where: { version } }),
+        orderBy: { version: "desc" },
+        take: 1,
+        select: { version: true, title: true, source: true },
+      },
+    },
+  });
+  if (!page) return { error: "No page with that pageId belongs to this bot or chat." };
+  const saved = page.versions[0];
+  if (!saved) return { error: "No such saved page version." };
+  ctx.state.tainted = true;
+  // Redact before slicing, so neither side of a chunk boundary can disclose part of a secret.
+  const text = redactSecrets(saved.source, ctx.secrets);
+  if (offset > text.length) return { error: "offset is past the end of this page version." };
+  if (offset > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(offset)))
+    return { error: "offset splits a source character; use the returned nextOffset." };
+  const meta = {
+    pageId: page.id,
+    version: saved.version,
+    title: redactSecrets(saved.title, ctx.secrets),
+    offset,
+    ...(page.visibility === "link" ? { sharedByLink: true } : {}),
+  };
+  const chunk = (end: number) =>
+    end === text.length
+      ? { ...meta, source: text.slice(offset) }
+      : { ...meta, source: text.slice(offset, end), nextOffset: end };
+  const fits = (end: number) => JSON.stringify(chunk(end)).length <= PAGE_READ_RESULT_LIMIT;
+  let last = Math.min(offset + PAGE_READ_RESULT_LIMIT, text.length);
+  if (!fits(last)) {
+    let first = offset;
+    // Check the complete chunk separately: it has no nextOffset field.
+    if (last === text.length) last--;
+    while (first < last) {
+      const mid = Math.ceil((first + last) / 2);
+      if (fits(mid)) first = mid;
+      else last = mid - 1;
+    }
+  }
+  if (last > offset && /[\uDC00-\uDFFF]/.test(text.charAt(last))) last--;
+  return chunk(last);
 }
 
 function editsGiven(args: Record<string, unknown>): boolean {
@@ -334,6 +401,9 @@ async function savePage(ctx: RunContext, call: ToolCall) {
 class PageChangedError extends Error {}
 
 export const pageTools: ToolHandlers = {
+  async read_page(ctx, call) {
+    return call.finish(await readPage(ctx, call.args));
+  },
   async save_page(ctx, call) {
     return call.finish(await savePage(ctx, call));
   },

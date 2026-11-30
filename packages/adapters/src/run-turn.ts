@@ -20,6 +20,7 @@ import {
   isBackgroundRunTrigger,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   normalizeRunError,
+  pageToolStepName,
   redactSecrets,
   redactSecretsAfter,
   TAKEOVER_COMPUTER_PENDING_STATE,
@@ -41,7 +42,7 @@ import {
   HISTORY_WINDOW_SIZE,
   shouldEnqueueCompaction,
 } from "./history-compaction.js";
-import { connectorStepNames } from "./pi-runtime-tools.js";
+import { connectorStepNames, describeToolActivity } from "./pi-runtime-tools.js";
 import {
   backOffRoutineAfterAccountError,
   clearRoutineBackoff,
@@ -66,6 +67,7 @@ import {
   flushProgress,
   mayBeSilentEnding,
   narrationBecomesMessages,
+  pageToolOperation,
   progressHeldForSilence,
   publishInterimMessage,
   publishMidTurnNarration,
@@ -123,6 +125,14 @@ import {
 } from "./user-progress.js";
 
 type RuntimeEvent<T extends AgentRuntimeEvent["type"]> = Extract<AgentRuntimeEvent, { type: T }>;
+
+// Page activity comes from the argument-aware call event, not the runtime's unkeyed hint.
+const PAGE_RUNTIME_HINTS = new Set([
+  describeToolActivity("save_page", { help: true }),
+  describeToolActivity("save_page", {}),
+  describeToolActivity("read_page", {}),
+  describeToolActivity("preview_page", {}),
+]);
 
 /**
  * Lesson bookkeeping after the run is already finalized: a failure to record or queue it must
@@ -347,8 +357,9 @@ async function streamProgress(ctx: RunContext, event: RuntimeEvent<"progress">) 
   // Tool status lines are not the model writing.
   if (!event.activity) ctx.state.toolCallStreak = { key: undefined, count: 0 };
   if (run.trigger === "routine" || isBackgroundRunTrigger(run.trigger)) return;
+  if (event.activity && PAGE_RUNTIME_HINTS.has(event.text)) return;
   // The bot's own note stays the working line until it writes again.
-  if (event.activity && reply.narrationStatusShowing) return;
+  if (event.activity && event.text && reply.narrationStatusShowing) return;
   // Flush batched text deltas first so an activity line cannot land
   // ahead of text the model streamed before the tool call.
   if (reply.pendingProgress && !progressHeldForSilence(ctx)) {
@@ -554,8 +565,13 @@ async function onToolCalled(ctx: RunContext, event: RuntimeEvent<"tool">): Promi
   // client must see that text before the tool call it describes.
   await flushProgress(ctx);
   // Queued first so the text written before this call becomes its note.
+  const operation = pageToolOperation(event.name, event.args);
   const stepNames = connectorStepNames(ctx.tools.connector.get(event.name), event.args);
-  const callSteps = stepNames.length > 0 ? stepNames : [event.name];
+  const callSteps = operation
+    ? [pageToolStepName(operation)]
+    : stepNames.length > 0
+      ? stepNames
+      : [event.name];
   reply.pendingToolNames.push(...callSteps);
   reply.toolCalls.push(
     ...callSteps.map((name) => ({
@@ -579,7 +595,11 @@ async function onToolCalled(ctx: RunContext, event: RuntimeEvent<"tool">): Promi
     botId: bot.id,
     type: "agent.tool.called",
     runId,
-    payload: { name: event.name, executionId: event.executionId },
+    payload: {
+      name: event.name,
+      executionId: redactSecrets(event.executionId, ctx.secrets),
+      ...(operation ? { operation } : {}),
+    },
   });
   await showNarrationStatus(ctx, heldNote);
   tryFlushPendingTools(reply);

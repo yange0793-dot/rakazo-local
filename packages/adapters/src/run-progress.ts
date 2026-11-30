@@ -1,5 +1,5 @@
 import { messagingProgressJob } from "@rakazo/adapter-kit";
-import type { MessageBlock } from "@rakazo/contracts";
+import type { MessageBlock, PageToolOperation } from "@rakazo/contracts";
 import type { ToolStepOutcome } from "@rakazo/core";
 import {
   appendTextSegment,
@@ -26,6 +26,7 @@ import {
 } from "./run-replies.js";
 import { PAGE_BROWSER_TOOL_NAMES } from "./run-tool-selection.js";
 import { couldBecomeNoResponse, isExactNoResponse, isPlaceholderText } from "./silent-reply.js";
+import { argumentGiven } from "./update-bot-patch.js";
 import { USER_COMPUTER_SCREEN_TOOLS } from "./user-computer-tools.js";
 import {
   clampUserProgressMessage,
@@ -111,6 +112,24 @@ const BROWSER_AND_DESKTOP_TOOLS = new Set([
 
 export function noteComputerTaskStep(reply: ReplyState, toolName: string) {
   if (BROWSER_AND_DESKTOP_TOOLS.has(toolName)) reply.computerTaskStarted = true;
+}
+
+/** Classify the page call without keeping any of its arguments in the activity trail. */
+export function pageToolOperation(
+  name: string,
+  args: Record<string, unknown>,
+): PageToolOperation | undefined {
+  if (name === "read_page") return "read";
+  if (name === "preview_page") return "preview";
+  if (name !== "save_page") return undefined;
+  if (args.help === true) return "kit";
+  const hasEdits = Array.isArray(args.edits) ? args.edits.length > 0 : argumentGiven(args.edits);
+  return argumentGiven(args.pageId) &&
+    !argumentGiven(args.source) &&
+    !argumentGiven(args.title) &&
+    !hasEdits
+    ? "read"
+    : "save";
 }
 
 /**

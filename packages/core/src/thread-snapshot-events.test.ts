@@ -4,9 +4,10 @@ import type {
   ThreadMessage,
   ThreadSnapshot,
 } from "@rakazo/contracts";
+import { ThreadMessageSchema } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import { answerableAskMessageIds, dismissableAskMessageIds } from "./answerable-ask.js";
-import { withLiveStreamingProgress } from "./events.js";
+import { liveThreadActivity, projectMessages, withLiveStreamingProgress } from "./events.js";
 import { prependThreadHistoryPage } from "./message-pages.js";
 import type { LiveThreadMessage, LiveThreadSnapshot } from "./thread-snapshot-events.js";
 import {
@@ -1121,6 +1122,164 @@ describe("thread event reduction", () => {
 
     expect(next?.cursor).toBe(5);
     expect(next?.messages).toEqual(initial.messages);
+  });
+
+  it("joins completion-first across a refresh and a page card, even after thinking resumed", () => {
+    const finished = event({
+      type: "agent.tool.completed",
+      seq: 4,
+      payload: { name: "save_page", executionId: "same-tool", outcome: "succeeded" },
+    });
+    const [rebuilt] = projectMessages([finished]);
+    expect(rebuilt?.blocks).toEqual([{ kind: "progress", text: "", activity: true }]);
+    // A threads.get between the two events has to transfer the early receipt, even with no
+    // tool step to render yet.
+    const restored = ThreadMessageSchema.parse(JSON.parse(JSON.stringify(rebuilt)));
+    const call = event({
+      type: "agent.tool.called",
+      seq: 7,
+      payload: {
+        name: "save_page",
+        executionId: "same-tool",
+        operation: "read",
+        args: { pageId: "not-in-the-trail", source: "not-in-the-trail" },
+      },
+    });
+    const thinking = event({
+      type: "thread.meta",
+      seq: 6,
+      payload: { activity: { thinking: true } },
+    });
+    const page = event({
+      type: "thread.message.created",
+      seq: 5,
+      payload: {
+        messageId: "page-card",
+        role: "bot",
+        blocks: [{ kind: "page", pageId: "fake-page", title: "Example", version: 1 }],
+      },
+    });
+
+    const after = [page, thinking, call].reduce<ThreadSnapshot | null>(
+      (current, entry) => reduceThreadSnapshot(current, entry),
+      { ...snapshot([restored]), cursor: 4 },
+    );
+    const live = after?.messages.find((message) => message.id.startsWith("progress:"));
+    expect(after?.messages.map((message) => message.id)).toEqual(["page-card", "progress:run-1"]);
+    expect(live?.blocks).toEqual([
+      { kind: "steps", steps: [{ label: "Read page", count: 1, outcomes: { succeeded: 1 } }] },
+    ]);
+    expect(JSON.stringify(live)).not.toContain("not-in-the-trail");
+    expect(liveThreadActivity(after?.messages ?? [])).toEqual({ kind: "thinking" });
+    // The snapshot query sees tool/progress events, not the delivered page card or thinking marker.
+    expect(projectMessages([finished, call])[0]?.blocks).toEqual(live?.blocks);
+  });
+
+  it("settles only the matching execution with parallel calls and an identical ID in another run", () => {
+    let seq = 3;
+    const call = (executionId: string, name = "save_page", operation = "save") =>
+      event({ type: "agent.tool.called", seq: ++seq, payload: { name, executionId, operation } });
+    const first = call("first");
+    const second = call("second");
+    const preview = call("preview", "preview_page", "preview");
+    const sibling = { ...call("first"), runId: "run-other", botId: "bot-other" };
+    const finish = event({
+      type: "agent.tool.completed",
+      seq: ++seq,
+      payload: { name: "preview_page", executionId: "preview", outcome: "error" },
+    });
+    const finishFirst = {
+      ...finish,
+      seq: ++seq,
+      payload: { name: "save_page", executionId: "first", outcome: "succeeded" },
+    };
+    const events = [first, second, preview, sibling, finish, finishFirst];
+    const incremental = [...events, { ...first, seq: ++seq }].reduce<ThreadSnapshot | null>(
+      (current, entry) => reduceThreadSnapshot(current, entry),
+      snapshot([]),
+    );
+    const expected = [
+      {
+        kind: "steps",
+        steps: [
+          { label: "Save page", count: 2, running: 1, outcomes: { succeeded: 1 } },
+          { label: "Preview page", count: 1, outcomes: { failed: 1 } },
+        ],
+      },
+    ];
+    for (const rows of [incremental?.messages, projectMessages(events)]) {
+      expect(rows?.find((row) => row.runId === "run-1")?.blocks).toEqual(expected);
+      expect(rows?.find((row) => row.runId === "run-other")?.blocks).toEqual([
+        { kind: "steps", steps: [{ label: "Save page", count: 1, running: 1 }] },
+      ]);
+    }
+    expect(liveThreadActivity(incremental?.messages ?? [])).toEqual({
+      kind: "tool",
+      text: "Saving the page",
+    });
+  });
+
+  it("preserves the result of a tool held mid-sentence until its step becomes visible", () => {
+    const events = [
+      event({ seq: 4, payload: { text: "I will ", streaming: true } }),
+      event({
+        type: "agent.tool.called",
+        seq: 5,
+        payload: { name: "preview_page", executionId: "p", operation: "preview" },
+      }),
+      event({
+        type: "agent.tool.completed",
+        seq: 6,
+        payload: { name: "preview_page", executionId: "p", outcome: "error" },
+      }),
+    ];
+    const reloaded = projectMessages(events).map((row) => ThreadMessageSchema.parse(row));
+    expect(reloaded[0]?.blocks).toEqual([
+      { kind: "progress", text: "I will ", pendingToolNames: ["preview_page"] },
+    ]);
+    const done = reduceThreadSnapshot(
+      snapshot(reloaded),
+      event({ seq: 7, payload: { delta: "check again.", streaming: true } }),
+    );
+    expect(done?.messages[0]?.blocks).toEqual([
+      { kind: "text", text: "I will check again." },
+      { kind: "steps", steps: [{ label: "Preview page", count: 1, outcomes: { failed: 1 } }] },
+    ]);
+  });
+
+  it("stops old activity on a model marker before a delayed audit without guessing its outcome", () => {
+    const call = event({
+      type: "agent.tool.called",
+      seq: 4,
+      payload: { name: "save_page", executionId: "save", operation: "save" },
+    });
+    const running = reduceThreadSnapshot(snapshot([]), call);
+    expect(liveThreadActivity(running?.messages ?? [])).toEqual({
+      kind: "tool",
+      text: "Saving the page",
+    });
+    const thinking = event({
+      type: "thread.meta",
+      seq: 5,
+      payload: { activity: { thinking: true } },
+    });
+    expect(isThreadSnapshotEvent(thinking)).toBe(true);
+    const resumed = reduceThreadSnapshot(running, thinking);
+    const unknown = [{ kind: "steps", steps: [{ label: "Save page", count: 1 }] }];
+    expect(resumed?.messages[0]?.blocks).toEqual(unknown);
+    expect(liveThreadActivity(resumed?.messages ?? [])).toEqual({ kind: "thinking" });
+    const clearActivity = event({ seq: 5, payload: { text: "", activity: true } });
+    expect(projectMessages([call, clearActivity])[0]?.blocks).toEqual(unknown);
+    const lateFailure = event({
+      type: "agent.tool.completed",
+      seq: 6,
+      payload: { name: "save_page", executionId: "save", outcome: "error" },
+    });
+    const failed = reduceThreadSnapshot(resumed, lateFailure);
+    expect(failed?.messages[0]?.blocks).toEqual([
+      { kind: "steps", steps: [{ label: "Save page", count: 1, outcomes: { failed: 1 } }] },
+    ]);
+    expect(liveThreadActivity(failed?.messages ?? [])).toEqual({ kind: "thinking" });
   });
 
   it("holds a tool call that lands mid-sentence until the sentence completes", () => {

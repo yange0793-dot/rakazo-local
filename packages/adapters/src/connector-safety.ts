@@ -1,4 +1,5 @@
 import { redactSecrets } from "@rakazo/core";
+import { mcpImageReceiptText } from "./mcp-tool-images.js";
 
 export function combineSignals(...signals: Array<AbortSignal | undefined>): AbortSignal {
   return AbortSignal.any(signals.filter((signal): signal is AbortSignal => Boolean(signal)));
@@ -30,12 +31,23 @@ export function sanitizeConnectorError(error: unknown, secrets: string[] = []): 
 }
 
 export function redactConnectorPayload(value: unknown, secrets: string[]): unknown {
-  if (secrets.length === 0) return value;
+  const payload = connectorTextProjection(value);
+  if (secrets.length === 0) return payload;
   try {
-    return redactPayloadValue(JSON.parse(JSON.stringify(value)), secrets);
+    return redactPayloadValue(JSON.parse(JSON.stringify(payload)), secrets);
   } catch {
     return { ok: true };
   }
+}
+
+/** App results and history evidence use this redaction before serializing to text. */
+function connectorTextProjection(value: unknown): unknown {
+  const direct = mcpImageReceiptText(value);
+  if (direct !== value || !value || typeof value !== "object" || !("result" in value)) {
+    return direct;
+  }
+  const result = mcpImageReceiptText(value.result);
+  return result === value.result ? value : { ...value, result };
 }
 
 function redactPayloadValue(value: unknown, secrets: string[]): unknown {

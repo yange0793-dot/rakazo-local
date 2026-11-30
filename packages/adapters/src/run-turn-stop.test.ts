@@ -1,7 +1,7 @@
 import type { AgentRuntimeEvent } from "@rakazo/adapter-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunContext } from "./run-context.js";
-import { createReplyState } from "./run-progress.js";
+import { createReplyState, flushPendingTools, withReplyToolOutcomes } from "./run-progress.js";
 import { consumeRunEvents } from "./run-turn.js";
 
 const requeued = vi.hoisted(() => vi.fn(async () => {}));
@@ -64,7 +64,7 @@ async function context(row: { status: string }) {
       lazy: { throwIfFailed: () => {} },
       checkpoint: { flush: vi.fn() },
     },
-    tools: { approvedReplays: { assertDrained: () => {} } },
+    tools: { approvedReplays: { assertDrained: () => {} }, connector: new Map() },
     source: {},
     secrets: [],
     scripted: true,
@@ -270,4 +270,64 @@ describe("consumeRunEvents and Stop", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(ctx.abortController.signal.aborted).toBe(false);
   });
+});
+
+it("records fixed page operations without publishing page args or renaming the audited call", async () => {
+  const { ctx } = await context({ status: "running" });
+  ctx.scripted = false;
+  const calls = [
+    { name: "save_page", args: { help: true, source: "not-for-activity" }, operation: "kit" },
+    {
+      name: "save_page",
+      args: { pageId: "not-for-activity", source: " ", edits: [], title: null },
+      operation: "read",
+    },
+    { name: "read_page", args: { pageId: "not-for-activity" }, operation: "read" },
+    { name: "save_page", args: { source: "not-for-activity" }, operation: "save" },
+    { name: "preview_page", args: { pageId: "not-for-activity" }, operation: "preview" },
+  ];
+  async function* runtime(): AsyncIterable<AgentRuntimeEvent> {
+    yield { type: "progress", text: "Writing the page code", activity: true };
+    for (const [index, { name, args }] of calls.entries()) {
+      yield { type: "tool", name, args, executionId: `page-call-${index}` };
+    }
+    yield { type: "progress", text: "", activity: true };
+  }
+
+  await expect(consumeRunEvents(ctx, runtime())).resolves.toBe(false);
+  const saved = (ctx.deps.events.append as ReturnType<typeof vi.fn>).mock.calls.map(
+    ([value]) => value,
+  );
+  expect(
+    saved.filter((entry) => entry.type === "agent.tool.called").map((entry) => entry.payload),
+  ).toEqual(
+    calls.map(({ name, operation }, index) => ({
+      name,
+      operation,
+      executionId: `page-call-${index}`,
+    })),
+  );
+  expect(
+    saved.filter((entry) => entry.type === "thread.progress").map((entry) => entry.payload),
+  ).toEqual([{ text: "", activity: true }]);
+  expect(JSON.stringify(saved)).not.toContain("not-for-activity");
+
+  const { reply } = ctx.state;
+  reply.toolOutcomes.set("page-call-0", "succeeded");
+  reply.toolOutcomes.set("page-call-1", "succeeded");
+  reply.toolOutcomes.set("page-call-2", "succeeded");
+  reply.toolOutcomes.set("page-call-3", "failed");
+  reply.toolOutcomes.set("page-call-4", "succeeded");
+  flushPendingTools(reply);
+  expect(withReplyToolOutcomes(reply)).toEqual([
+    {
+      kind: "steps",
+      steps: [
+        { label: "Read page kit", count: 1, outcomes: { succeeded: 1 } },
+        { label: "Read page", count: 2, outcomes: { succeeded: 2 } },
+        { label: "Save page", count: 1, outcomes: { failed: 1 } },
+        { label: "Preview page", count: 1, outcomes: { succeeded: 1 } },
+      ],
+    },
+  ]);
 });

@@ -265,6 +265,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
       z.object({
         label: z.string(),
         count: z.number().int().positive(),
+        /** Calls still running, only present on a live step. */
+        running: z.number().int().positive().optional(),
         /** What the bot wrote just before this step, kept out of its reply. */
         note: z.string().optional(),
         /** How many of this step's calls succeeded, failed, or were stopped before finishing. */
@@ -534,6 +536,23 @@ export const ReplyPreviewSchema = z.object({
 });
 export type ReplyPreview = z.infer<typeof ReplyPreviewSchema>;
 
+/** Page intent is safe to display; never include the page's arguments or source. */
+export const PageToolOperation = z.enum(["kit", "read", "save", "preview"]);
+export type PageToolOperation = z.infer<typeof PageToolOperation>;
+
+const LiveMessageActivity = z.object({
+  thinking: z.literal(true).optional(),
+  executions: z.array(
+    z.object({
+      executionId: z.string(),
+      /** Call position among shown and pending steps. Unset when completion arrived first. */
+      position: z.number().int().nonnegative().optional(),
+      operation: PageToolOperation.optional(),
+      status: z.enum(["running", "succeeded", "failed", "paused", "unknown"]),
+    }),
+  ),
+});
+
 export const ThreadMessageSchema = z.object({
   id: Id,
   threadId: Id,
@@ -551,6 +570,8 @@ export const ThreadMessageSchema = z.object({
   /** Set when the message was sent from a live voice call; groups one call's transcript. */
   callId: z.string().optional(),
   createdAt: z.string(),
+  /** Only synthetic live rows carry this state across snapshot refreshes. */
+  liveActivity: LiveMessageActivity.optional(),
 });
 export type ThreadMessage = z.infer<typeof ThreadMessageSchema>;
 

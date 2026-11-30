@@ -826,6 +826,22 @@ describe("remote MCP tool result", () => {
 });
 
 describe("remote MCP result limits", () => {
+  it("removes oversized image blocks without flattening the caption, cursor or error", () => {
+    const caption = { type: "text", text: "Upstream reported a partial result." };
+    const structuredContent = { nextCursor: "opaque:next+/=" };
+    const image = { type: "image", mimeType: "image/jpeg", data: "aGk=".repeat(250_001) };
+    expect(
+      limitRemoteMcpPayload({ content: [image, caption], structuredContent, isError: true }),
+    ).toEqual({
+      content: [
+        { type: "text", text: expect.stringContaining("exceeds the 1 MB transport budget") },
+        caption,
+      ],
+      structuredContent,
+      isError: true,
+    });
+  });
+
   it("applies the result budget in UTF-8 bytes instead of JavaScript characters", () => {
     const value = { content: "界".repeat(400_000) };
     const limited = limitRemoteMcpPayload(value) as { truncated: boolean; content: string };

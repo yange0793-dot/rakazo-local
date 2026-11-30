@@ -8,11 +8,14 @@ import { rpc } from "../../src/lib/rpc";
 import { toolActivityPreference } from "../../src/lib/tool-activity-preference";
 import { SettingsOverlay } from "../../src/pages/SettingsOverlay";
 import "../../src/styles.css";
-import { FixtureTranscript } from "./thread-fixture";
+import { FixtureTranscript, reduceThreadEvents } from "./thread-fixture";
 
 const params = new URLSearchParams(location.search);
 const view = params.get("view") === "settings" ? "settings" : "thread";
-const live = params.get("phase") === "live";
+const phase = params.get("phase");
+const locale = params.get("locale") === "zh-CN" ? "zh-CN" : "en";
+const pageRun = phase === "page-running" || phase === "page-thinking";
+const live = phase === "live" || pageRun;
 
 const USER_TEXT = "Find a free slot on Tuesday.";
 const REPLY_TEXT = "Tuesday at 2 pm is free.";
@@ -34,6 +37,7 @@ const stepsBlock: MessageBlock = {
   steps: STEP_LABELS.map((label) => ({
     label,
     count: 1,
+    ...(phase === "live" && label === "Check conflicts" ? { running: 1 } : {}),
     // A finished reply keeps what the bot wrote before a step on that step.
     ...(!live && label === "Check conflicts" ? { note: NOTE_TEXT } : {}),
   })),
@@ -66,8 +70,44 @@ const messages: ThreadMessage[] = [
 
 function ThreadFixture() {
   const showToolActivity = toolActivityPreference.use();
+  const transcript = pageRun
+    ? [
+        { ...messages[0]!, blocks: [{ kind: "text" as const, text: "Update the page." }] },
+        ...reduceThreadEvents([
+          {
+            type: "agent.tool.called",
+            payload: { name: "save_page", executionId: "kit", operation: "kit" },
+          },
+          {
+            type: "agent.tool.completed",
+            payload: { name: "save_page", executionId: "kit", outcome: "succeeded" },
+          },
+          {
+            type: "agent.tool.completed",
+            payload: { name: "read_page", executionId: "read", outcome: "succeeded" },
+          },
+          {
+            type: "agent.tool.called",
+            payload: { name: "read_page", executionId: "read", operation: "read" },
+          },
+          {
+            type: "agent.tool.called",
+            payload: { name: "save_page", executionId: "save", operation: "save" },
+          },
+          ...(phase === "page-thinking"
+            ? ([
+                {
+                  type: "agent.tool.completed",
+                  payload: { name: "save_page", executionId: "save", outcome: "succeeded" },
+                },
+                { type: "thread.meta", payload: { activity: { thinking: true } } },
+              ] as const)
+            : []),
+        ]).messages.map((message) => ({ ...message, seq: 2 })),
+      ]
+    : messages;
   return (
-    <FixtureTranscript messages={messages} running={live} showToolActivity={showToolActivity} />
+    <FixtureTranscript messages={transcript} running={live} showToolActivity={showToolActivity} />
   );
 }
 
@@ -91,7 +131,7 @@ function SettingsFixture() {
   );
 }
 
-void bootstrapI18n("en").then(() => {
+void bootstrapI18n(locale).then(() => {
   createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <I18nProvider i18n={i18n}>

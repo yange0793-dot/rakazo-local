@@ -27,6 +27,7 @@ import {
 } from "./bot-secrets.js";
 import { FIND_TOOL, findTools, partitionTools, USE_TOOL } from "./builtin-tool-bridge.js";
 import { shortenToolResultText } from "./context-selection.js";
+import { projectMcpToolImages } from "./mcp-tool-images.js";
 import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { COMPUTER_MODE_TOOLS } from "./pi-runtime-computer-mode.js";
 import { sanitizeSensitiveText } from "./pi-runtime-errors.js";
@@ -640,29 +641,45 @@ function toAgentTool(
                     },
                   },
                 );
-                if (isAgentToolExecutionResult(result)) {
-                  if (isToolPauseResult(result)) {
+                const executionResult = isAgentToolExecutionResult(result) ? result : undefined;
+                const mcpImages =
+                  tool.route?.connectorId === "mcp"
+                    ? projectMcpToolImages(
+                        executionResult ? executionResult.details : result,
+                        host.request.secrets,
+                      )
+                    : undefined;
+                if (!mcpImages && executionResult) {
+                  if (isToolPauseResult(executionResult)) {
                     paused = true;
                     host.pausePending = true;
                   }
                   return keepToolResultWhole(tool.name, args)
-                    ? result
-                    : boundAgentToolResult(result);
+                    ? executionResult
+                    : boundAgentToolResult(executionResult);
                 }
+                const details = mcpImages?.details ?? result;
+                // Failure-stage notes wrap the raw result with a JSON text copy followed by
+                // the note. Rebuild that first copy without bytes and keep the note.
+                const notes = mcpImages ? (executionResult?.content.slice(1) ?? []) : [];
                 return {
+                  ...executionResult,
+                  ...(mcpImages ? { kind: "agent_tool_result" } : {}),
                   content: [
                     {
                       type: "text",
                       text: serializeToolResult(
-                        result,
+                        details,
                         host.request.contextStrategy,
                         tool.name,
                         args,
                         host.request.verbatimMcpServers,
                       ),
                     },
+                    ...(mcpImages?.images ?? []),
+                    ...notes,
                   ],
-                  details: result,
+                  details,
                 };
               }
               return {

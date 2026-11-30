@@ -7,8 +7,8 @@ import {
   chatUserBubbleColors,
   isRunWaitingOnUser,
   isRunWorking,
-  liveActivityLine,
   liveMessageComposing,
+  liveThreadActivity,
   memberName,
   newClientId,
   newestPageCards,
@@ -265,7 +265,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
   const hasLiveProgress = visibleMessages.some(
     (message) => message.id.startsWith("progress:") && liveMessageComposing(message.blocks),
   );
-  const activityLine = liveActivityLine(snap?.messages ?? []);
+  const activity = liveThreadActivity(snap?.messages ?? []);
   const workingRoutine = workingRoutineName(snap?.activeRuns ?? (snap?.run ? [snap.run] : []));
   const userBubble = useMemo(
     () =>
@@ -530,7 +530,10 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
       }))}
       atBottom={!scroll.state.detached}
       label={
-        activityLine ?? (workingRoutine ? t`Running ${ph({ name: workingRoutine })}…` : t`Working…`)
+        activity?.kind === "thinking"
+          ? `${t`Thinking`}…`
+          : (activity?.text ??
+            (workingRoutine ? t`Running ${ph({ name: workingRoutine })}…` : t`Working…`))
       }
     />
   );

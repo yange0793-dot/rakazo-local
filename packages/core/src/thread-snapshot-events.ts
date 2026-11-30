@@ -2,8 +2,11 @@ import type { Run, RunStatus, RunTrigger, ThreadMessage } from "@rakazo/contract
 import { RUN_TRIGGERS } from "@rakazo/contracts";
 import {
   isRunTerminalEvent,
+  liveAfterMessage,
+  liveMessageRowContent,
+  liveMessageUpdateFromEvent,
   progressMessageId,
-  reduceLiveMessageBlocks,
+  reduceLiveMessage,
   runFailureError,
   settleRunSubagents,
   stopsRunHelpers,
@@ -58,7 +61,7 @@ export function activeThreadRuns<R extends LiveThreadRun>(
   return snapshot?.activeRuns ?? (snapshot?.run ? [snapshot.run] : []);
 }
 
-export function isThreadSnapshotEvent(event: { type: string }): boolean {
+export function isThreadSnapshotEvent(event: ThreadSnapshotEvent): boolean {
   return (
     event.type === "thread.cleared" ||
     event.type === "thread.progress" ||
@@ -66,6 +69,7 @@ export function isThreadSnapshotEvent(event: { type: string }): boolean {
     event.type === "thread.cloud_agent" ||
     event.type === "agent.tool.called" ||
     event.type === "agent.tool.completed" ||
+    (event.type === "thread.meta" && Boolean(liveMessageUpdateFromEvent(event))) ||
     event.type === "thread.message.created" ||
     event.type === "thread.message.updated" ||
     event.type === "thread.message.reaction" ||
@@ -277,19 +281,20 @@ function reduce(prev: LiveThreadSnapshot, event: ThreadSnapshotEvent): LiveThrea
       activeRuns,
     };
   }
-  if (event.type === "thread.progress" || event.type === "agent.tool.called") {
+  const liveUpdate = liveMessageUpdateFromEvent(event);
+  if (liveUpdate) {
     const liveId = progressMessageId(event);
     const { previous, remaining } = takeLiveMessage(prev.messages, liveId);
-    const blocks = reduceLiveMessageBlocks(
-      previous?.blocks ?? [],
-      event.type === "thread.progress"
-        ? { type: "progress", payload }
-        : { type: "tool", name: String(payload.name ?? "") },
+    const content = liveMessageRowContent(
+      reduceLiveMessage(previous ?? { blocks: [] }, liveUpdate),
     );
+    if (content.blocks.length === 0) {
+      return previous ? { ...prev, cursor, messages: remaining } : advanced();
+    }
     return {
       ...prev,
       cursor,
-      messages: [...remaining, liveRow(prev, event, liveId, blocks)],
+      messages: [...remaining, { ...liveRow(prev, event, liveId, content.blocks), ...content }],
     };
   }
   if (event.type === "agent.tool.completed") return advanced();
@@ -343,15 +348,22 @@ function reduce(prev: LiveThreadSnapshot, event: ThreadSnapshotEvent): LiveThrea
     const replacedSubagentIds = new Set(
       blocks.filter((block) => block.kind === "subagent").map((block) => block.agentId),
     );
-    const { remaining } = takeLiveMessage(prev.messages, progressMessageId(event));
+    const { previous, remaining } = takeLiveMessage(prev.messages, progressMessageId(event));
     // A live subagent placeholder gives way to the saved card; the saved card itself stays put.
     const without = remaining.filter(
       (message) => message.id === id || !replacedSubagent(message, replacedSubagentIds),
     );
+    const messages = upsertMessageById(without, next);
+    const retained = previous && liveAfterMessage(previous, blocks, payload.clientNonce);
+    if (previous && retained) {
+      const content = liveMessageRowContent(retained);
+      if (content.blocks.length > 0)
+        messages.push({ ...previous, ...content, liveActivity: content.liveActivity });
+    }
     return {
       ...prev,
       cursor,
-      messages: upsertMessageById(without, next),
+      messages,
       ...(helperRuns ? { activeRuns: helperRuns } : {}),
     };
   }
