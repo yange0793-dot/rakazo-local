@@ -575,7 +575,11 @@ it("follows the voice a reconnect saves when the voice field was edited and reve
   }
 });
 
-it.each([null, "space-edited"])("plays a sample for the bound space %s", async (spaceId) => {
+it.each([
+  { scope: "account", spaceId: undefined },
+  { scope: "account", spaceId: "space-edited" },
+  { scope: "space", spaceId: "space-edited" },
+] as const)("plays a $scope sample with space binding $spaceId", async ({ scope, spaceId }) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   speak.mockClear();
   voice.catalog.mockResolvedValue([
@@ -589,10 +593,14 @@ it.each([null, "space-edited"])("plays a sample for the bound space %s", async (
   const root = createRoot(container);
   try {
     await act(async () => {
-      const panel = <VoiceSettingsOverlay embedded scope="account" onClose={() => undefined} />;
+      const panel = <VoiceSettingsOverlay embedded scope={scope} onClose={() => undefined} />;
       root.render(
         withQueries(
-          spaceId ? <SpaceRpcProvider spaceId={spaceId}>{panel}</SpaceRpcProvider> : panel,
+          spaceId === undefined ? (
+            panel
+          ) : (
+            <SpaceRpcProvider spaceId={spaceId}>{panel}</SpaceRpcProvider>
+          ),
         ),
       );
     });
@@ -604,7 +612,7 @@ it.each([null, "space-edited"])("plays a sample for the bound space %s", async (
     await vi.waitFor(() =>
       expect(speak).toHaveBeenCalledWith(
         "Hi, this is how I'll sound when I read replies out loud.",
-        { spaceId, scope: "account" },
+        { spaceId, scope },
       ),
     );
   } finally {

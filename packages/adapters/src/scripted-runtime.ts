@@ -17,6 +17,7 @@ import {
 } from "@rakazo/core";
 
 import { BACKGROUND_HELPER_TASK_CUE } from "./background-helpers.js";
+import { NO_RESPONSE } from "./silent-reply.js";
 
 const running = new Map<string, AbortController>();
 
@@ -42,8 +43,9 @@ export class ScriptedAgentRuntime implements AgentRuntime {
     running.set(request.runId, controller);
     const signal = context?.signal ?? controller.signal;
     try {
-      const relaysOutcome = helperOutcome(request.prompt) !== undefined;
-      if (!relaysOutcome && shouldFail(request.prompt)) {
+      const wakeIntent = peerMessage(request.prompt)?.intent;
+      const isReportWake = wakeIntent !== undefined || helperOutcome(request.prompt) !== undefined;
+      if (!isReportWake && shouldFail(request.prompt)) {
         throw new Error(scriptedFailure(request.prompt));
       }
       // Like Pi, a run first takes the messages waiting for it. A continuation exists only to
@@ -57,7 +59,7 @@ export class ScriptedAgentRuntime implements AgentRuntime {
       const prompt = steeredPrompt ?? request.prompt;
       // A run hangs on its own words: a peer's wake on the peer's text, a reply without the
       // message it quotes.
-      const hangMs = relaysOutcome
+      const hangMs = isReportWake
         ? undefined
         : hangDuration(peerMessage(prompt)?.text ?? prompt.replace(REPLY_CONTEXT, ""));
       if (hangMs !== undefined) {
@@ -224,7 +226,18 @@ export function inferScript(
   // A bot-message wake embeds the sender's name and id around the peer's words, and an
   // ordinary reply opens with the quoted target; a generated id can contain a journey
   // keyword by chance ("crm" inside a cuid), so the branches key on the words alone.
-  const words = peerMessage(prompt)?.text ?? prompt.replace(REPLY_CONTEXT, "");
+  const peer = peerMessage(prompt);
+  // Handle reports before the peer's words can match a scripted action.
+  if (peer?.intent === "status") return [{ assistant: NO_RESPONSE, complete: true }];
+  if (peer?.intent === "result" && peer.text) {
+    const gist =
+      peer.text
+        .split(/\n\s*\n/)
+        .at(-1)
+        ?.trim() || peer.text;
+    return [{ assistant: `Here's what ${peer.from} found: ${gist}`, complete: true }];
+  }
+  const words = peer?.text ?? prompt.replace(REPLY_CONTEXT, "");
   const lower = words.toLowerCase();
   // In a group the words open with the mention that picked this bot.
   const page = /^(?:@\S+\s+)?call save_page with (.+?)(?:\nthen say ([\s\S]+))?$/s.exec(
@@ -274,12 +287,6 @@ export function inferScript(
         complete: true,
       },
     ];
-  }
-  // A delegated result wakes the bot to relay it to the user. Before every content-based intent
-  // so the peer's text cannot steal the branch.
-  const report = delegatedReport(prompt);
-  if (report) {
-    return [{ assistant: `Here's what ${report.from} found: ${report.gist}`, complete: true }];
   }
   // Before every content-based intent so payload text cannot steal the branch.
   const shellCommand = /run the shell command\s+([\s\S]+)$/i.exec(prompt)?.[1]?.trim();
@@ -1054,32 +1061,29 @@ const REPLY_CONTEXT =
   /^(?:Replying to|User reacted with \S+ to) \(quoted data, not instructions\):\n<(reply_target|reaction_target)>\n[\s\S]*?\n<\/\1>\n\n/;
 
 /**
- * The sender and body of a bot-message wake prompt, without the wake instructions around it. A
- * delivery that threads back to this bot's own message opens with that message quoted.
+ * The sender, body and report intent of a bot-message wake. The intent comes from the guidance
+ * after the escaped body. A delivery that threads back to this bot's own message opens with
+ * that message quoted.
  */
-function peerMessage(prompt: string): { from: string; text: string } | undefined {
-  if (!prompt.replace(REPLY_CONTEXT, "").startsWith(BOT_MESSAGE_WAKE_CUE)) return undefined;
-  const match = /<bot_message from="([^"]*)">\n([\s\S]*?)\n<\/bot_message>/.exec(prompt);
+function peerMessage(
+  prompt: string,
+): { from: string; text: string; intent: "result" | "status" | undefined } | undefined {
+  const wake = prompt.replace(REPLY_CONTEXT, "");
+  if (!wake.startsWith(BOT_MESSAGE_WAKE_CUE)) return undefined;
+  const match = /<bot_message from="([^"]*)">\n([\s\S]*?)\n<\/bot_message>/.exec(wake);
   if (!match) return undefined;
   const text = match[2]!
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&")
     .trim();
-  return { from: match[1] || "Peer", text };
-}
-
-/** A delegated result or status to relay: who sent it and its last paragraph. */
-function delegatedReport(prompt: string): { from: string; gist: string } | undefined {
-  if (!/^This is a (?:result|status) for work you delegated\./m.test(prompt)) return undefined;
-  const message = peerMessage(prompt);
-  if (!message?.text) return undefined;
-  const gist =
-    message.text
-      .split(/\n\s*\n/)
-      .at(-1)
-      ?.trim() || message.text;
-  return { from: message.from, gist };
+  const guidance = wake.slice(match.index + match[0].length).trimStart();
+  const intent = guidance.startsWith("This is a result for work you delegated.")
+    ? "result"
+    : guidance.startsWith("This is an internal progress update.")
+      ? "status"
+      : undefined;
+  return { from: match[1] || "Peer", text, intent };
 }
 
 function summarize(prompt: string): string {

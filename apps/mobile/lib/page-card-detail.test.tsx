@@ -12,6 +12,7 @@ vi.mock("./api-server", () => ({}));
 vi.mock("./api-live", () => ({}));
 vi.mock("./api", () => ({ rpc: vi.fn() }));
 vi.mock("./session", () => ({ registerSessionDiskCache: () => undefined }));
+vi.mock("expo-secure-store", () => ({}));
 vi.mock("expo-router", () => ({
   useFocusEffect: (effect: () => void) => {
     screen.refocus = effect;

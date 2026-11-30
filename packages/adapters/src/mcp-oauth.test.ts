@@ -3399,19 +3399,19 @@ describe("MCP OAuth", () => {
 
   it("completes a persisted OAuth session after the API process restarts", async () => {
     const sessionId = "5d259fd9-b9fa-478e-a268-cc778816a043";
+    const now = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, "now").mockReturnValue(now);
     let tokenRequestBody = "";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        const request = input instanceof Request ? input : new Request(input, init);
-        const url = logicalHref(input, init);
-        if (url !== "https://auth.example.test/token") {
-          throw new Error(`Unexpected request: ${request.method} ${url}`);
-        }
-        tokenRequestBody = await request.text();
-        return Response.json({ access_token: "fresh", token_type: "bearer" });
-      }),
-    );
+    const fetchToken = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = logicalHref(input, init);
+      if (url !== "https://auth.example.test/token") {
+        throw new Error(`Unexpected request: ${request.method} ${url}`);
+      }
+      tokenRequestBody = await request.text();
+      return Response.json({ access_token: "fresh", token_type: "bearer" });
+    });
+    vi.stubGlobal("fetch", fetchToken);
     const material = {
       oauth: {
         redirectUri: "http://127.0.0.1:5173/mcp/oauth/callback",
@@ -3440,7 +3440,7 @@ describe("MCP OAuth", () => {
       endpoint: "https://mcp.example.test/mcp",
       redirectUri: material.oauth.redirectUri,
       oauthCiphertext: "session-first",
-      createdAt: new Date(),
+      createdAt: new Date(now - 60_000),
     });
     const prisma = {
       mcpServer: {
@@ -3449,7 +3449,7 @@ describe("MCP OAuth", () => {
           endpoint: "https://mcp.example.test/mcp",
           secretId: "secret-1",
         }),
-        update: vi.fn().mockResolvedValue({}),
+        update: vi.fn().mockResolvedValue({ revision: 2 }),
       },
       secret: {
         findFirst: vi.fn().mockResolvedValue({ id: "secret-1", ciphertext: "encrypted" }),
@@ -3478,22 +3478,38 @@ describe("MCP OAuth", () => {
     };
     const restartedBroker = new McpOAuthBroker(prisma as never, secrets as never, TEST_NETWORK);
 
-    await restartedBroker.complete({
+    const callback = {
       sessionId,
       code: "authorization-code",
       state: sessionId,
       spaceId: "workspace-1",
       userId: "user-1",
+    };
+    await expect(restartedBroker.complete(callback)).resolves.toEqual({
+      serverId: "server-1",
+      revision: 2,
     });
 
-    expect(sessions.deleteMany).toHaveBeenCalledWith({
-      where: { id: sessionId, spaceId: "workspace-1", userId: "user-1" },
-    });
+    const where = {
+      id: sessionId,
+      spaceId: callback.spaceId,
+      userId: callback.userId,
+      createdAt: { gte: new Date(now - 10 * 60_000) },
+    };
+    expect(sessions.findFirst).toHaveBeenCalledWith({ where });
+    expect(sessions.deleteMany).toHaveBeenCalledWith({ where });
     expect(new URLSearchParams(tokenRequestBody).get("code_verifier")).toBe("persisted-verifier");
     expect(prisma.mcpServer.update).toHaveBeenCalledWith({
       where: { id: "server-1" },
       data: { revision: { increment: 1 } },
     });
+
+    // A second callback may already have read the row but cannot consume it again.
+    sessions.deleteMany.mockResolvedValue({ count: 0 });
+    await expect(restartedBroker.complete(callback)).rejects.toThrow(
+      "MCP OAuth session is invalid or expired",
+    );
+    expect(fetchToken).toHaveBeenCalledTimes(1);
   });
 
   it("rotates the current credential inside a serialized database transaction", async () => {

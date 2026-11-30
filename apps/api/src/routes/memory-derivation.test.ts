@@ -49,8 +49,19 @@ describe("lesson draft source confirmation", () => {
         status: "draft",
         ...(tracked ? { derivedFrom: [source] } : {}),
       };
+      const message = { id: "draft-message", blocks: [block] };
+      const tx = {
+        $queryRaw: vi.fn(async () => []),
+        message: {
+          findFirst: vi.fn(async () => message),
+          update: vi.fn(async () => ({})),
+        },
+        thread: { update: vi.fn(async () => ({ nextEventSeq: 2 })) },
+        event: { create: vi.fn(async () => ({ seq: 1 })) },
+      };
       const deps = {
         prisma: {
+          $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback(tx)),
           bot: {
             findFirst: vi.fn(async () => ({
               id: "bot-a",
@@ -61,8 +72,7 @@ describe("lesson draft source confirmation", () => {
             })),
           },
           message: {
-            findMany: vi.fn(async () => [{ id: "draft-message", blocks: [block] }]),
-            update: vi.fn(async () => ({})),
+            findMany: vi.fn(async () => [message]),
           },
         },
         memoryProviders: {
@@ -70,7 +80,7 @@ describe("lesson draft source confirmation", () => {
             provider: { describe: () => ({ capabilities: { managedFacts: true } }) },
           })),
         },
-        events: { append: vi.fn(async () => ({})) },
+        events: { notify: vi.fn(async () => undefined) },
         env: { agentRuntime: "scripted" },
       } as unknown as RouterDeps;
       const client = createRouterClient(memoryRoutes(createRouterContext(deps)), {

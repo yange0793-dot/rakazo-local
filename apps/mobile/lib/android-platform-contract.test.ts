@@ -45,24 +45,28 @@ describe("Android mobile platform contract", () => {
     const service = readFileSync(resolve(nativeRoot, "RakazoNotificationService.kt"), "utf8");
     const module = readFileSync(resolve(nativeRoot, "RakazoNotificationsModule.kt"), "utf8");
     const allowlist = readFileSync(resolve(nativeRoot, "EndpointAllowlist.kt"), "utf8");
+    const storage = readFileSync(resolve(nativeRoot, "NotificationStorage.kt"), "utf8");
     expect(service).toContain("android.requestPromotedOngoing");
     expect(service).toContain("liveStatusIcon(primary, avatarStyle)");
     expect(service).toContain('rpc(endpoint, token, spaceId, headers, "me"');
     expect(service).not.toContain("showStarting");
     expect(service).not.toContain("catch (_: IOException) {\n        stop()");
     expect(service).toContain("Expo push owns background completion and attention delivery");
-    expect(service).toContain("isAllowedNotificationEndpoint(storage.endpoint)");
+    expect(service).toContain("val connection = storage.connection()");
+    expect(service).toMatch(
+      /connection\.spaceId\.isBlank\(\)\s*\|\|\s*!isAllowedNotificationEndpoint\(connection\.endpoint\)\s*\)\s*\{\s*stopIfCurrent\(generation\)\s*return\b/,
+    );
     expect(service).toContain("if (!isAllowedNotificationEndpoint(endpoint)) throw IOException");
     expect(module).toContain("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS");
     expect(module).not.toContain("settings.copy(liveConnection = false)");
     expect(module).toContain("RakazoNotificationService.clearSession(context)");
     expect(module).toContain("isAllowedNotificationEndpoint(endpoint)");
-    expect(module).toContain("storage.spaceId = spaceId");
+    expect(module).toContain("storage.saveConnection(endpoint, token, headers, spaceId, locale)");
+    expect(storage).toContain("if (spaceId != null) putString(SPACE_ID, spaceId)");
     expect(allowlist).toContain("isAllowedNotificationEndpoint");
     expect(allowlist).toContain('scheme == "https"');
     expect(allowlist).toContain("isLanOrLocalHost");
     expect(service).toContain('connection.setRequestProperty("x-rakazo-space-id", spaceId)');
-    expect(service).toContain("storage.spaceId.isBlank()");
     expect(service).toContain("private fun prepareHistorySpace(");
     expect(service).toContain("knownCompleted.clear()");
     expect(service).toContain("alertedAttention.clear()");

@@ -147,6 +147,7 @@ function setup(
   Object.assign(tx, {
     userModelPreference: prisma.userModelPreference,
     userModelCredential: prisma.userModelCredential,
+    secret: prisma.secret,
   });
   const deps = {
     billing: options.credits ? { modelCreditsEnabled: true } : undefined,

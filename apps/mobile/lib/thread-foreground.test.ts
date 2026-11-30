@@ -709,7 +709,8 @@ describe("thread foreground subscription", () => {
       const cursors: number[] = [];
       let deliver: (event: LiveEvent) => void = () => {};
       const snapshot = { cursor: 10 } as MobileSnapshot;
-      vi.mocked(rpc).mockImplementation(async () => snapshot as never);
+      let serverSnapshot = snapshot;
+      vi.mocked(rpc).mockImplementation(async () => serverSnapshot as never);
       vi.mocked(subscribeThread).mockImplementation(async (_target, cursor, onEvent, signal) => {
         cursors.push(cursor);
         deliver = onEvent as unknown as typeof deliver;
@@ -719,7 +720,7 @@ describe("thread foreground subscription", () => {
         applied.push(event.seq ?? -1);
         return snapshot;
       });
-      const refresh = vi.fn(async () => snapshot);
+      const refresh = vi.fn(async () => serverSnapshot);
       const refreshMentionBots = vi.fn(async () => undefined);
       const markReadIfVisible = vi.fn();
       const refs = {
@@ -770,7 +771,8 @@ describe("thread foreground subscription", () => {
       await render("bot-1", false);
       // A late callback from the aborted stream must not advance the saved cursor.
       deliver({ type: "thread.message.updated", seq: 13 });
-      snapshot.cursor = 20;
+      // The server advances while the snapshot on screen still needs these events.
+      serverSnapshot = { ...serverSnapshot, cursor: 20 };
       await render("bot-1", true);
       expect(cursors).toEqual([10, 12]);
       deliver({ type: "thread.message.updated", seq: 13 });

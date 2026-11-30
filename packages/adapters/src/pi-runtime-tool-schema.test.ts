@@ -1,5 +1,7 @@
 import {
   FLEET_TOOL_NAMES,
+  HISTORY_QUERIES_MAX_BYTES,
+  HistorySearchInputSchema,
   TICKET_COMMENT_MAX_LENGTH,
   TICKET_DESCRIPTION_MAX_LENGTH,
   TICKET_TITLE_MAX_LENGTH,
@@ -36,23 +38,35 @@ describe("jsonSchemaParameters", () => {
   it("keeps the history query either/or guidance on the provider wire without a root union", () => {
     const tool = builtinAgentTools.find((entry) => entry.name === "search_history")!;
     const wire = JSON.parse(JSON.stringify(parametersFor(tool)));
-    for (const field of ["query", "queries"]) {
-      expect(wire.properties[field].description).toContain(
-        "never both; one is required unless kinds is set",
+    const declared = tool.inputSchema.properties as Record<string, { description: string }>;
+    expect(wire.type).toBe("object");
+    for (const field of ["query", "queries", "kinds"]) {
+      expect(declared[field]?.description).toBeTruthy();
+      expect(wire.properties[field]).toEqual(declared[field]);
+    }
+    expect(wire.properties.queries.description).toContain(
+      `${HISTORY_QUERIES_MAX_BYTES} UTF-8 bytes`,
+    );
+    for (const key of ["oneOf", "anyOf", "allOf"]) expect(wire).not.toHaveProperty(key);
+
+    for (const args of [
+      { query: "a" },
+      { queries: ["a"] },
+      { kinds: ["tool_work"] },
+      { query: "a", kinds: ["tool_work"] },
+    ]) {
+      expect(parseConnectorToolArgs(wire, args)).toEqual(args);
+      expect(parseConnectorToolArgs(tool.inputSchema, args)).toEqual(args);
+    }
+    const both = { query: "a", queries: ["b"] };
+    for (const args of [{}, both, { ...both, kinds: ["tool_work"] }]) {
+      expect(() => parseConnectorToolArgs(tool.inputSchema, args)).toThrow(
+        "Tool arguments are invalid",
       );
     }
-    expect(wire.properties.queries.description).toContain("3000 UTF-8 bytes");
-    expect(wire).not.toHaveProperty("oneOf");
-    // Root combinators cannot be sent to every provider; original-schema validation remains authoritative.
-    expect(() => parseConnectorToolArgs(tool.inputSchema, {})).toThrow();
-    expect(() =>
-      parseConnectorToolArgs(tool.inputSchema, { query: "a", queries: ["b"] }),
-    ).toThrow();
-    expect(parseConnectorToolArgs(tool.inputSchema, { kinds: ["tool_work"] })).toEqual({
-      kinds: ["tool_work"],
-    });
-    expect(parseConnectorToolArgs(tool.inputSchema, { queries: ["a"] })).toEqual({
-      queries: ["a"],
+    // The handler still accepts a model sending both by folding the terms.
+    expect(HistorySearchInputSchema.parse(both)).toEqual({
+      queries: ["a", "b"],
     });
   });
 

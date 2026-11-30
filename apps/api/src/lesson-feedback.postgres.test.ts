@@ -34,10 +34,7 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
     let identity: Awaited<ReturnType<typeof provisionMessagingIdentity>> | undefined;
     try {
       identity = await runAsSystem("lesson fixture", () =>
-        provisionMessagingIdentity(
-          db.prisma,
-          { provider: "email", address },
-        ),
+        provisionMessagingIdentity(db.prisma, { provider: "email", address }),
       );
       const { userId, spaceId, botId, threadId } = identity;
       const actor: Actor = { userId, spaceId, email: address, isDeploymentOwner: false };
@@ -63,36 +60,23 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
           { context: { actor } },
         );
         const target = await resolveThreadTarget(prisma, actor, { botId });
-        const source = await createThreadMessage(prisma, {
+        const offer = await createThreadMessage(prisma, {
           threadId,
-          role: "user",
-          authorUserId: userId,
-          blocks: [{ kind: "text", text: "Summarize this ledger." }],
+          role: "bot",
+          botId,
+          blocks: [{ kind: "text", text: "Should I summarize this ledger?" }],
         });
-        const task = await prisma.task.create({
-          data: {
-            userId,
-            spaceId,
-            botId,
-            threadId,
-            prompt: "Summarize this ledger.",
-            status: "completed",
-          },
+        // A reaction-triggered run cannot teach an active lesson without explicit approval.
+        const reaction = await reactToThreadMessage({ prisma, jobs }, actor, target, {
+          messageId: offer.id,
+          reaction: "👍",
+          mayStartTurn: true,
+          clientNonce: randomUUID(),
         });
-        const run = await prisma.run.create({
-          data: {
-            userId,
-            spaceId,
-            botId,
-            threadId,
-            taskId: task.id,
-            sourceMessageId: source.id,
-            trigger: "user",
-            status: "running",
-            tainted: true,
-            // An unchecked historical run requires the person's approval for a lesson edit.
-            learningSourceChecked: false,
-          },
+        expect(reaction.runIds).toHaveLength(1);
+        const run = await prisma.run.update({
+          where: { id: reaction.runIds[0]! },
+          data: { status: "running", tainted: true, learningSourceChecked: true },
         });
         const reply = await createThreadMessage(prisma, {
           threadId,
@@ -162,7 +146,7 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
             },
           },
         } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
-        const review = () => worker["harness.reflect"]({ runId: run.id, auto: true });
+        const review = worker["harness.reflect"];
         const write = (text: string, parent?: string, author = userId) =>
           createThreadMessage(prisma, {
             threadId,
@@ -185,6 +169,14 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
           if (block?.kind !== "lesson_draft") throw new Error("Missing lesson draft");
           return block;
         };
+        const expectNoDraft = async () =>
+          expect(
+            await prisma.message.count({
+              where: { threadId, clientNonce: { startsWith: `reflect-lesson:${run.id}` } },
+            }),
+          ).toBe(0);
+        const listLessons = async () =>
+          (await store.list({ botId, scope: "isolated", kind: "lesson" }, ctx)).items;
         await reactToThreadMessage({ prisma, jobs }, actor, target, {
           messageId: reply.id,
           reaction: "👎",
@@ -196,15 +188,11 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
         );
         await write("Unrelated conversation must stay out.");
         await write("A different author's reply.", reply.id, "another-author");
-        await review();
+        await review({ runId: run.id, auto: true });
         expect(prompts[0]).toContain("user_disliked");
         expect(prompts[0]).not.toContain("Unrelated conversation");
         expect(prompts[0]).not.toContain("A different author's reply");
-        expect(
-          await prisma.message.count({
-            where: { clientNonce: { startsWith: `reflect-lesson:${run.id}` } },
-          }),
-        ).toBe(0);
+        await expectNoDraft();
 
         vi.mocked(jobs.enqueue).mockClear();
         const nonce = randomUUID();
@@ -217,9 +205,19 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
           where: { threadId_clientNonce: { threadId, clientNonce: nonce } },
         });
         expect(jobs.enqueue).toHaveBeenCalledWith(
-          expect.objectContaining({ payload: { runId: run.id, auto: true } }),
+          expect.objectContaining({
+            name: "harness.reflect",
+            payload: { runId: run.id, auto: true },
+          }),
         );
-        await review();
+        await review({ runId: run.id, auto: true });
+        expect(prompts[1]).toContain("user_feedback");
+        expect(prompts[1]).toContain(first);
+        await expectNoDraft();
+        expect(await listLessons()).toEqual([old]);
+
+        // The automatic review stays quiet; an explicit review exposes the proposed edit.
+        await review({ runId: run.id });
         const approved = await draft(correction.id);
         expect(approved.replaces).toEqual({ id: old!.id, expectedRevision: 1 });
         const changed = await api.memory.saveLesson({ botId, lessonId: approved.lessonId });
@@ -240,12 +238,12 @@ pg("lesson feedback through the worker and owner API (PostgreSQL)", () => {
         ).resolves.toMatchObject({ id: old!.id, revision: 2 });
 
         const later = await write(second, reply.id);
-        await review();
+        await review({ runId: run.id });
         const stale = await draft(later.id);
         await expect(
           api.memory.saveLesson({ botId, lessonId: stale.lessonId }),
         ).rejects.toMatchObject({ code: "CONFLICT" });
-        const active = (await store.list({ botId, scope: "isolated", kind: "lesson" }, ctx)).items;
+        const active = await listLessons();
         expect(active).toHaveLength(1);
         expect(active[0]).toMatchObject({
           id: old!.id,

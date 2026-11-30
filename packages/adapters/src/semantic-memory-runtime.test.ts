@@ -444,6 +444,7 @@ async function runWithMemory(options: {
   visible?: number;
   response?: SemanticMemoryResponse<SemanticMemoryResult[]>;
   lessons?: SemanticMemoryResult[];
+  reportUsage?: boolean;
   secrets?: string[];
 }) {
   const { memory, recall } = provider(options.preTurn, options.response, options.lessons);
@@ -558,6 +559,7 @@ async function runWithMemory(options: {
       createMany: vi.fn(async () => ({ count: 0 })),
       updateMany: vi.fn(async () => ({ count: 0 })),
     },
+    usageRecord: { createMany: vi.fn(async () => ({ count: 1 })) },
   };
   // Like the lazy-computer fixture, unrelated model tables are empty; no database exists.
   const empty = {
@@ -572,7 +574,16 @@ async function runWithMemory(options: {
       get: (target, key) => (key in target ? target[key as keyof typeof prisma] : empty),
     }),
   );
-  const runtimeRun = vi.fn(async function* (_request: AgentRunRequest) {
+  const runtimeRun = vi.fn(async function* (request: AgentRunRequest) {
+    if (options.reportUsage) {
+      yield {
+        type: "usage" as const,
+        provider: request.model.provider,
+        model: request.model.id,
+        inputTokens: 32,
+        outputTokens: 5,
+      };
+    }
     yield { type: "done" as const, text: "Use the project build." };
   });
   const finalizeRun = vi.fn(async () => ({ continuationRunId: null }));
@@ -713,6 +724,7 @@ describe("executor lesson integration", () => {
     const { recall, request, lessonUsage, enqueue } = await runWithMemory({
       preTurn: true,
       lessons: [LESSON],
+      reportUsage: true,
     });
     const lessonRequest = recall.mock.calls
       .map(([recallRequest]) => recallRequest)

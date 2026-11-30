@@ -3,6 +3,7 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type * as ComputerLifecycleModule from "./computer-lifecycle.js";
 import { createRunExecutor } from "./executor.js";
+import { UnavailableModelForAuthError } from "./model-selection.js";
 
 const lifecycleMocks = vi.hoisted(() => ({
   renewComputerExecutionLease: vi.fn(async () => true),
@@ -647,8 +648,8 @@ describe("recent turn images follow model vision", () => {
     });
     vi.stubEnv("OPENROUTER_API_KEY", "fake-deployment-key");
     try {
-      await expect(resolve(backup.provider, backup.modelId)).rejects.toThrow(
-        "Backup model credential is no longer available",
+      await expect(resolve(backup.provider, backup.modelId)).rejects.toBeInstanceOf(
+        UnavailableModelForAuthError,
       );
       expect(prisma.userModelPreference.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -696,9 +697,9 @@ describe("recent turn images follow model vision", () => {
     await expect(resolve(backup.provider, backup.modelId)).rejects.toThrow(
       "Backup model is not selected",
     );
-    await expect(resolve(backup.provider, backup.modelId, "work-credential")).rejects.toThrow(
-      "Backup model credential is no longer available",
-    );
+    await expect(
+      resolve(backup.provider, backup.modelId, "work-credential"),
+    ).rejects.toBeInstanceOf(UnavailableModelForAuthError);
     expect(prisma.userModelCredential.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: "work-credential", userId: "user-1", provider: backup.provider },
