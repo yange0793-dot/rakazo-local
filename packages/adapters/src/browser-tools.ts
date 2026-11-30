@@ -198,6 +198,7 @@ export async function browserActFromTool(
   context: AdapterContext,
   args: Record<string, unknown>,
   options: PageToolOptions & {
+    readSubmittedReply?: boolean;
     resolveSecretFill?: ResolveSecretFill;
     resolveCardFill?: ResolveCardFill;
     resolvePayTokenFill?: ResolvePayTokenFill;
@@ -371,6 +372,7 @@ export async function browserActFromTool(
       computer,
       {
         actions,
+        ...(options.readSubmittedReply ? { readSubmittedReply: true } : {}),
         ...(args.waitForDownload === true ? { waitForDownload: true } : {}),
         downloads: options.downloads?.folder,
         signal: context.signal,

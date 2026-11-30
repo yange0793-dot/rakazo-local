@@ -30,6 +30,7 @@ import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 const MAX_SNAPSHOT_CHARS = 12_000;
 const MAX_PROCESS_OUTPUT = 64_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const SUBMITTED_REPLY_WAIT_MS = 35_000;
 const BLOCKED_ORIGIN_ERROR =
   "Blocked by policy: this page is the app's own origin. Browser tools may not operate it.";
 
@@ -114,6 +115,7 @@ type HelperInput = {
   expectedPromptHash?: string;
   replyAfter?: number;
   captureReplyBaseline?: boolean;
+  replyWaitMs?: number;
   offset?: number;
   maxReplyChars?: number;
   actions?: HelperAction[];
@@ -463,6 +465,15 @@ export class EgoBrowserProvider implements BrowserProvider {
     request: BrowserSnapshotRequest,
     context: AdapterContext,
   ): Promise<BrowserSnapshotResult> {
+    return this.snapshotPage(computer, request, context);
+  }
+
+  private async snapshotPage(
+    computer: ComputerRef,
+    request: BrowserSnapshotRequest,
+    context: AdapterContext,
+    replyWaitMs?: number,
+  ): Promise<BrowserSnapshotResult> {
     const signal = request.signal ?? context.signal;
     signal.throwIfAborted();
     if (computer.kind !== "desktop") {
@@ -537,7 +548,9 @@ export class EgoBrowserProvider implements BrowserProvider {
                 : { expectedPrompt: request.expectedPrompt }),
               ...(submitted ? { replyAfter: submitted.after } : {}),
               offset: request.offset ?? 0,
-              maxReplyChars: TOOL_RESULT_TEXT_LIMIT,
+              // The Send receipt also has action fields and a continuation note.
+              maxReplyChars: TOOL_RESULT_TEXT_LIMIT - (replyWaitMs ? 640 : 0),
+              replyWaitMs,
             }
           : request.query
             ? { query: request.query }
@@ -622,6 +635,12 @@ export class EgoBrowserProvider implements BrowserProvider {
     const prepared = await this.prepareActions(computer, request.actions, binding);
     if ("error" in prepared) return settledAct(binding.page, prepared.error);
     const session = this.sessions.get(key);
+    const captureReplyBaseline =
+      context.runId &&
+      isConversationUrl(binding.url) &&
+      ((session?.replyTurn?.status === "draft" && session.replyTurn.runId === context.runId) ||
+        prepared.actions.some((step) => isPromptFill(step, binding.elements.get(step.ref)))) &&
+      prepared.actions.some((step) => isPromptSubmit(step, binding.elements.get(step.ref)));
     const helper = await this.runHelper(
       {
         spaceName: spaceNameFor(key),
@@ -629,13 +648,7 @@ export class EgoBrowserProvider implements BrowserProvider {
         session,
         actions: prepared.actions,
         expected: prepared.expected,
-        ...(context.runId &&
-        isConversationUrl(binding.url) &&
-        ((session?.replyTurn?.status === "draft" && session.replyTurn.runId === context.runId) ||
-          prepared.actions.some((step) => isPromptFill(step, binding.elements.get(step.ref)))) &&
-        prepared.actions.some((step) => isPromptSubmit(step, binding.elements.get(step.ref)))
-          ? { captureReplyBaseline: true }
-          : {}),
+        ...(captureReplyBaseline ? { captureReplyBaseline: true } : {}),
         waitForDownload: request.waitForDownload,
         ...downloadInput(computer, request.downloads),
         blockedOrigins: this.blockedOrigins,
@@ -689,6 +702,39 @@ export class EgoBrowserProvider implements BrowserProvider {
         ...(text(result.note) ? { note: text(result.note) } : {}),
         ...(result.code === "control-lost" ? {} : { fallback: "computer_act" as const }),
         error: result.error || "The ego page browser did not finish this step.",
+      };
+    }
+    const submittedSession = this.sessions.get(key);
+    if (
+      request.readSubmittedReply &&
+      captureReplyBaseline &&
+      submittedSession?.replyTurn?.status === "submitted" &&
+      submittedSession.replyTurn.runId === context.runId &&
+      !result.dialog
+    ) {
+      const pageId = sessionPageId(submittedSession);
+      // Don't drown the Send receipt and answer in the surrounding history and controls.
+      const read = await this.snapshotPage(
+        computer,
+        { pageId, signal },
+        context,
+        SUBMITTED_REPLY_WAIT_MS,
+      );
+      return {
+        ok: true,
+        completed: completedCount(result.completed, request.actions.length),
+        uncertain: false,
+        url: read.url || text(result.url) || binding.url,
+        title: read.title || text(result.title) || "",
+        pageId,
+        reply: read.reply ?? { status: "pending" },
+        ...(read.reply?.status !== "ready"
+          ? {
+              note: `Send already ran. ${read.error ?? "Call browser_snapshot on this tab for the reply."} Do not send again.`,
+            }
+          : {}),
+        ...(read.dialog ? { dialog: read.dialog } : {}),
+        ...downloadsOf(result),
       };
     }
     const note =
@@ -939,7 +985,9 @@ export class EgoBrowserProvider implements BrowserProvider {
           inputPath,
           resultPath,
           ...(signal ? { signal } : {}),
-          timeoutMs: this.timeoutMs,
+          timeoutMs: input.replyWaitMs
+            ? Math.min(this.timeoutMs, input.replyWaitMs + 8_000)
+            : this.timeoutMs,
         });
       } catch (error) {
         signal?.throwIfAborted();
@@ -1854,9 +1902,9 @@ async function readChatDom(page, frame, args) {
 }
 
 /** Observe the bound tab without walking its accessibility tree or choosing another page. */
-async function readReply(task, page) {
+async function observeReply(task, page) {
   const info = await page.info();
-  const deny = () => write({ ok: false, code: "blocked-origin", error: POLICY_DENIED });
+  const deny = () => ({ ok: false, code: "blocked-origin", error: POLICY_DENIED });
   if (blocked(info.url)) return deny();
   const frame = async () => (await page.cdp("Page.getFrameTree")).frameTree.frame;
   const address = (value) => value.url + (value.urlFragment || "");
@@ -1870,8 +1918,8 @@ async function readReply(task, page) {
     pageLabel: page.label,
   };
   if (!URL.canParse(url) || new URL(url).origin !== "https://gemini.google.com") {
-    return write({ ...view, ok: false, code: "unsupported-action",
-      error: "This site has no conversation reply reader. Inspect the same tab with browser_snapshot without view; do not submit again." });
+    return { ...view, ok: false, code: "unsupported-action",
+      error: "This site has no conversation reply reader. Inspect the same tab with browser_snapshot without view; do not submit again." };
   }
   let reply = { status: "pending" };
   const dialog = info.dialog ? dialogText(info.dialog).slice(0, 512) : undefined;
@@ -1892,10 +1940,22 @@ async function readReply(task, page) {
     }
   }
   if (await controlLost(task)) {
-    return write({ ok: false, code: "space-not-owned",
-      error: "Browser control is with the user or the session has closed. Return control before continuing." });
+    return { ok: false, code: "space-not-owned",
+      error: "Browser control is with the user or the session has closed. Return control before continuing." };
   }
-  return write({ ok: true, ...view, reply, ...(dialog ? { dialog } : {}) });
+  return { ok: true, ...view, reply, ...(dialog ? { dialog } : {}) };
+}
+
+async function readReply(task, page) {
+  const deadline = Date.now() + (input.replyWaitMs || 0);
+  for (;;) {
+    const result = await observeReply(task, page);
+    const remaining = deadline - Date.now();
+    if (!result.ok || result.dialog || result.reply?.status === "ready" || remaining <= 0) {
+      return write(result);
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1_500, remaining)));
+  }
 }
 
 async function run() {

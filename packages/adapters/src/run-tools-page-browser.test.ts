@@ -1,4 +1,9 @@
-import type { AdapterContext, ComputerRef, PageBrowserCommand } from "@rakazo/adapter-kit";
+import type {
+  AdapterContext,
+  BrowserActRequest,
+  ComputerRef,
+  PageBrowserCommand,
+} from "@rakazo/adapter-kit";
 import { createStreamingRedactor } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
 import { encodeRunCode, storeBotSecret } from "./bot-secrets.js";
@@ -76,6 +81,42 @@ describe("page tools hide the run's secrets, also where a snapshot quotes them",
     expect(seen).toContain("[redacted]");
   });
 });
+
+it.each([true, false])(
+  "only permits readback if the snapshot tool is enabled (%s)",
+  async (enabled) => {
+    const act = vi.fn(async (_computer: ComputerRef, _request: BrowserActRequest) => ({
+      ok: true,
+      completed: 1,
+      url,
+      title: "Echo",
+    }));
+    const ctx = {
+      deps: { prisma: { taughtSkill: { findFirst: async () => null } } },
+      run: { spaceId: "space", botId: "b1" },
+      bot: { id: "b1" },
+      context,
+      computer: {
+        heldForTakeover: false,
+        graphicalToolsAllowed: false,
+        mode: "private",
+        checkpoint: { markDirty: () => {} },
+        get: async () => computer,
+      },
+      tools: { disabled: new Set(enabled ? [] : ["browser_snapshot"]) },
+      providers: { browser: { act } },
+      secrets: new Set<string>(),
+      state: { screen: { unchangedVisualStreak: { count: 0 } } },
+    };
+    const call = {
+      name: "browser_act",
+      args: { actions: [{ kind: "click", ref: "e1" }], readSubmittedReply: true },
+      finish: async (result: unknown) => result,
+    };
+    await pageBrowserTool(ctx as never, call as never);
+    expect(act.mock.calls[0]?.[1].readSubmittedReply).toBe(enabled ? true : undefined);
+  },
+);
 
 describe("page tools save a page's file downloads in the calling bot's own folder", () => {
   // A saved name never has a backslash: the helper turns one into an underscore.

@@ -1354,6 +1354,8 @@ export type BrowserActStep =
 
 export interface BrowserActRequest {
   actions: BrowserActStep[];
+  /** Internal: read the submitted chat reply if the run has browser_snapshot enabled. */
+  readSubmittedReply?: boolean;
   /** Wait for a download to start only when this call is meant to download a file. */
   waitForDownload?: boolean;
   /** Folder in the computer's home that a file download is saved to; without it, none is saved. */
@@ -1370,6 +1372,8 @@ export interface BrowserActResult {
   title: string;
   pageId?: string;
   pages?: BrowserPage[];
+  /** Readback from a confirmed chat submission; the action itself is already complete. */
+  reply?: BrowserSnapshotResult["reply"];
   /** Snapshot after the actions when available. */
   tree?: string;
   elements?: BrowserSnapshotNode[];

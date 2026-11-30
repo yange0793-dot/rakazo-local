@@ -223,6 +223,7 @@ export async function pageBrowserTool(ctx: RunContext, call: ToolCall) {
             desktopTools,
             downloads,
             redactions,
+            readSubmittedReply: builtinOffered(ctx.tools.disabled, "browser_snapshot"),
             approvedPurchase: paying,
             countPurchase: () => countPayment(ctx, call),
             releasePurchase: () => releaseUnpressedPayment(ctx, call),

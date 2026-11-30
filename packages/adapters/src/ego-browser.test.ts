@@ -822,6 +822,83 @@ function geminiPage(
 }
 
 describe("ego browser reply view", () => {
+  it.each([true, false])(
+    "only waits for the submitted answer in the Send result when reading is allowed (%s)",
+    async (readSubmittedReply) => {
+      const prompt = "Read the result";
+      const dom = new JSDOM("", { url: GEMINI_URL, runScripts: "outside-only" });
+      Object.defineProperty(dom.window, "TextEncoder", { value: TextEncoder });
+      Object.defineProperty(dom.window.crypto, "subtle", { value: webcrypto.subtle });
+      const page = fixturePage({
+        url: GEMINI_URL,
+        document: dom,
+        snapshotText: () =>
+          [
+            "root",
+            `  text "${"Sidebar history ".repeat(1200)}"`,
+            '  textfield "Enter a prompt for Gemini" [ref=7]',
+            '  button "Send message" [ref=8]',
+          ].join("\n"),
+        click: () => {
+          page.setUrl(`${GEMINI_URL}/thread`);
+          dom.window.document.body.innerHTML =
+            geminiTurn(prompt, "Streaming draft") +
+            '<button aria-label="Stop response">Stop</button>';
+        },
+      });
+      const cdp = page.cdp;
+      page.cdp = async (method, params) => {
+        const result = await cdp(method, params);
+        if (
+          method === "Runtime.evaluate" &&
+          (result.result?.value as { status?: string })?.status === "pending" &&
+          page.stats.clicks === 1
+        ) {
+          dom.window.document.body.innerHTML = geminiTurn(
+            prompt,
+            '<p>The result <a href="https://example.test/">with source</a>.</p>',
+          );
+        }
+        return result;
+      };
+      const { run, seen } = executingRunner(fixtureTask([page]));
+      const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+      const writer = { ...context, runId: "send-readback-run" };
+      const before = await browser.snapshot(computer, {}, writer);
+      const typed = await browser.act(
+        computer,
+        { actions: [{ kind: "fill", ref: before.elements[0]!.ref, text: prompt }] },
+        writer,
+      );
+      expect(typed.completed).toBe(1);
+      const send = await browser.snapshot(computer, { query: "Send message" }, writer);
+      const beforeSend = seen.length;
+      const result = await browser.act(
+        computer,
+        { actions: [{ kind: "click", ref: send.elements[0]!.ref }], readSubmittedReply },
+        writer,
+      );
+      expect(page.stats.clicks).toBe(1);
+      expect(result).toMatchObject({ ok: true, completed: 1, pageId: "7:p1" });
+      expect(seen.length - beforeSend).toBe(readSubmittedReply ? 2 : 1);
+      if (readSubmittedReply) {
+        expect(result).toMatchObject({
+          uncertain: false,
+          url: `${GEMINI_URL}/thread`,
+          reply: {
+            status: "ready",
+            text: "The result with source.",
+            links: [{ url: "https://example.test/", text: "with source" }],
+          },
+        });
+        expect(result).not.toHaveProperty("tree");
+        expect(result).not.toHaveProperty("elements");
+      } else {
+        expect(result).not.toHaveProperty("reply");
+      }
+    },
+  );
+
   it("automatically reads a confirmed send on the same tab even when the bot calls a controls query", async () => {
     const prompt = "Find fresh sources";
     const old = geminiTurn(prompt, "Old answer to the same question");
