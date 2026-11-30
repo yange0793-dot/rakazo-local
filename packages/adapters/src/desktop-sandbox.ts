@@ -65,7 +65,7 @@ const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
  */
 export function assertHostCommandsAllowed(
   env: NodeJS.ProcessEnv = process.env,
-  versions: NodeJS.ProcessVersions = process.versions,
+  versions: Readonly<Record<string, string | undefined>> = process.versions,
 ) {
   if (
     versions.electron ||
