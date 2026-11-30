@@ -568,6 +568,7 @@ function fixturePage(
     url?: string;
     snapshotText?: () => string;
     click?: (selector: string) => unknown | Promise<unknown>;
+    type?: (text: string) => void;
     /** Resolve the armed download waiter on this 1-based click with this fake Download. */
     download?: { afterClick: number; name: string; body: string };
     document?: JSDOM;
@@ -700,6 +701,7 @@ function fixturePage(
     keyboard: {
       async type(text: string) {
         calls.push({ method: "keyboard.type", args: [text] });
+        options.type?.(text);
       },
     },
   };
@@ -822,6 +824,47 @@ function geminiPage(
 }
 
 describe("ego browser reply view", () => {
+  it("reads a keyboard submission after filling the same composer in that batch", async () => {
+    const prompt = "Read the keyboard result";
+    const old = geminiTurn(prompt, "An old reply");
+    const dom = new JSDOM(old, { url: GEMINI_URL, runScripts: "outside-only" });
+    Object.defineProperty(dom.window, "TextEncoder", { value: TextEncoder });
+    Object.defineProperty(dom.window.crypto, "subtle", { value: webcrypto.subtle });
+    const page = fixturePage({
+      url: GEMINI_URL,
+      document: dom,
+      snapshotText: () => 'root\n  textbox "Enter a prompt for Gemini" [ref=7]',
+      type: (text) => {
+        expect(text).toBe("\n");
+        dom.window.document.body.innerHTML = old + geminiTurn(prompt, "The new keyboard answer");
+      },
+    });
+    const { run } = executingRunner(fixtureTask([page]));
+    const browser = new EgoBrowserProvider({ run, blockedOrigins: [] });
+    const writer = { ...context, runId: "keyboard-submit-run" };
+    const before = await browser.snapshot(computer, {}, writer);
+    const ref = before.elements[0]!.ref;
+    const executed = await browser.act(
+      computer,
+      {
+        actions: [
+          { kind: "fill", ref, text: prompt },
+          { kind: "type", ref, text: "\n" },
+        ],
+        readSubmittedReply: true,
+      },
+      writer,
+    );
+    expect(executed).toMatchObject({
+      ok: true,
+      completed: 2,
+      pageId: "7:p1",
+      reply: { status: "ready", text: "The new keyboard answer" },
+    });
+    expect(page.calls.filter((call) => call.method === "keyboard.type")).toHaveLength(1);
+    expect(page.stats.clicks).toBe(0);
+  });
+
   it.each([true, false])(
     "only waits for the submitted answer in the Send result when reading is allowed (%s)",
     async (readSubmittedReply) => {

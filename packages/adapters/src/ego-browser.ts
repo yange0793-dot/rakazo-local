@@ -1108,10 +1108,8 @@ function isConversationUrl(url: string) {
   return parsed.origin === "https://gemini.google.com" && /^\/app(?:\/|$)/.test(parsed.pathname);
 }
 
-function isPromptFill(action: HelperAction, element: HelperExpectedElement | undefined) {
+function isPromptEditor(element: HelperExpectedElement | undefined) {
   return (
-    (action.kind === "fill" || action.kind === "type") &&
-    !action.field &&
     element &&
     !element.frame &&
     /^(?:textfield|textbox)$/.test(element.role) &&
@@ -1121,7 +1119,22 @@ function isPromptFill(action: HelperAction, element: HelperExpectedElement | und
   );
 }
 
+function typesEnter(action: HelperAction) {
+  return action.kind === "type" && /^(?:\r\n|\n|\r)$/.test(action.text ?? "");
+}
+
+function isPromptFill(action: HelperAction, element: HelperExpectedElement | undefined) {
+  return (
+    (action.kind === "fill" || action.kind === "type") &&
+    !typesEnter(action) &&
+    !action.field &&
+    isPromptEditor(element)
+  );
+}
+
 function isPromptSubmit(action: HelperAction, element: HelperExpectedElement | undefined) {
+  // The keyboard path can submit the existing draft; it does not replace it with a blank prompt.
+  if (typesEnter(action)) return !action.field && isPromptEditor(element);
   return (
     action.kind === "click" &&
     element?.role === "button" &&
