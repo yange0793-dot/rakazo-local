@@ -22,6 +22,7 @@ vi.mock("../../components/SubscriptionGate", () => ({
 }));
 
 import { replaceComposerDraft } from "../../lib/composer-draft";
+import { readComposerPhrases } from "../../lib/composer-phrases";
 import { dictation } from "../../lib/dictation";
 import { createPageSession, PagesProvider } from "../../lib/pages";
 import { Composer } from "./composer";
@@ -270,6 +271,93 @@ function pressEnter(textarea: HTMLTextAreaElement) {
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
 }
+
+it("saves, matches, fills and removes phrases without sending or losing draft context", () => {
+  const onSend = vi.fn(async () => true);
+  const onClearReply = vi.fn();
+  const onRemoveAttachment = vi.fn();
+  const onSlashAction = vi.fn();
+  const phrase = "继续上次任务";
+  const textarea = renderComposer(onSend, {
+    phraseOwnerId: "account-a",
+    replyTarget: {
+      id: "parent",
+      threadId: "thread-1",
+      seq: 1,
+      role: "bot",
+      blocks: [{ kind: "text", text: "Original response" }],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    replyQuote: "Original",
+    onClearReply,
+    pendingAttachments: [
+      { id: "file-1", threadKey: "bot:bot-1", file: new File(["sample"], "notes.txt") },
+    ],
+    onRemoveAttachment,
+    onSlashAction,
+  });
+  const option = () => container?.querySelector<HTMLButtonElement>('[role="option"]');
+  function button(label: string) {
+    return [...container!.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === label || node.getAttribute("aria-label") === label,
+    )!;
+  }
+  expect(option()).toBeNull();
+  type(textarea, "/");
+  expect(option()?.textContent).toBe("Saved phrases");
+  pressEnter(textarea);
+  const manager = container!.querySelector<HTMLInputElement>('input[aria-label="Phrase"]')!;
+  expect(document.activeElement).toBe(manager);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      manager,
+      phrase,
+    );
+    manager.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => button("Save").click());
+  expect(readComposerPhrases("account-a")).toEqual([phrase]);
+  act(() => button("Close saved phrases").click());
+
+  type(textarea, "/无关");
+  expect(option()).toBeNull();
+  type(textarea, "/继续");
+  expect(option()?.textContent).toBe(phrase);
+  pressEnter(textarea);
+  act(() =>
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true }),
+    ),
+  );
+  expect(textarea.value).toBe(phrase);
+  expect(textarea.selectionStart).toBe(phrase.length);
+  expect(document.activeElement).toBe(textarea);
+  expect(option()).toBeNull();
+  type(textarea, `${phrase}，只读`);
+  expect(textarea.value).toBe(`${phrase}，只读`);
+  expect(container?.querySelector('[data-testid="reply-chip"]')?.textContent).toContain("Original");
+  expect(button("Remove notes.txt")).toBeTruthy();
+  expect(onClearReply).not.toHaveBeenCalled();
+  expect(onRemoveAttachment).not.toHaveBeenCalled();
+
+  rerenderComposer({ phraseOwnerId: "account-b" });
+  const accountB = container!.querySelector("textarea")!;
+  type(accountB, "/继续");
+  expect(option()).toBeNull();
+  rerenderComposer({ phraseOwnerId: "account-a" });
+  const accountA = container!.querySelector("textarea")!;
+  expect(option()?.textContent).toBe(phrase);
+  type(accountA, "/");
+  act(() => option()?.click());
+  act(() => button(phrase).click());
+  act(() => button("Remove").click());
+  expect(readComposerPhrases("account-a")).toEqual([]);
+  act(() => button("Close saved phrases").click());
+  type(accountA, "/继续");
+  expect(option()).toBeNull();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(onSlashAction).not.toHaveBeenCalled();
+});
 
 describe("Composer", () => {
   it.each(["Enter", "Tab", "pointer"])(

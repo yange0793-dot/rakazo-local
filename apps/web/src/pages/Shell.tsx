@@ -1151,6 +1151,7 @@ function SpaceShell() {
             <Composer
               key={inGroup ? `group:${groupId}` : `bot:${active?.id}`}
               draftKey={inGroup ? `group:${groupId}` : `bot:${active?.id}`}
+              phraseOwnerId={userId}
               enterToSend={enterToSend}
               sendColors={userBubble}
               activeName={inGroup ? (activeGroup?.name ?? activeSnapshot?.groupName) : active?.name}

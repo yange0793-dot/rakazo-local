@@ -16,6 +16,7 @@ import {
   composerMentionQuery,
   composerMentionSegments,
   composerMentionsForPrompt,
+  composerPhraseOptions,
   composerSelectedMentions,
   filterComposerMentionTargets,
   mentionChipKey,
@@ -42,9 +43,11 @@ import {
 import { useComposerDictation } from "../lib/composer-dictation";
 import type { ComposerDraftScope } from "../lib/composer-draft";
 import { readComposerDraft, writeComposerDraft } from "../lib/composer-draft";
+import { readComposerPhrases, updateComposerPhrases } from "../lib/composer-phrases";
 import { useMobileTokens, useResolvedAppearance } from "../lib/native";
 import type { ComposerSnapshot } from "../lib/thread-feedback";
 import { BotAvatar } from "./bot-avatar";
+import { ComposerPhraseManager } from "./composer-phrase-manager";
 import { GlassSurface } from "./glass-surface";
 import { NativeSymbol } from "./native-symbol";
 
@@ -138,6 +141,8 @@ export function ThreadComposer({
   const [selection, setSelection] = useState<{ start: number; end: number }>();
   const [mentionQuery, setMentionQuery] = useState<ComposerMentionQuery | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [phrases, setPhrases] = useState<readonly string[]>([]);
+  const [managingPhrases, setManagingPhrases] = useState(false);
   const [mentionBindings, setMentionBindings] = useState(saved.bindings);
   const bindingsRef = useRef(saved.bindings);
   const selectionHistory = useRef<ComposerMentionRange[]>([]);
@@ -236,6 +241,7 @@ export function ThreadComposer({
       setSelection({ start: 0, end: 0 });
       setMentionQuery(null);
       setSlashQuery(null);
+      setManagingPhrases(false);
       setSelectedSkill(null);
       updateBindings([]);
       selectMention(null);
@@ -268,6 +274,14 @@ export function ThreadComposer({
     );
   }, [composerMentionTargets, mentionQuery]);
   const slashQueryNormalized = slashQuery?.trim().toLowerCase() ?? null;
+  const phraseOptions =
+    draftScope &&
+    slashQuery !== null &&
+    !managingPhrases &&
+    mentionQuery === null &&
+    draft === `/${slashQuery}`
+      ? composerPhraseOptions(phrases, slashQuery)
+      : [];
   const slashSkillOptions =
     slashQuery !== null && mentionQuery === null
       ? agentSkills
@@ -355,8 +369,13 @@ export function ThreadComposer({
     if (widenedCaret !== null) nativeSelection.current = { start: caret, end: caret };
     setSelection(widenedCaret === null ? undefined : nativeSelection.current);
     updateMentionQuery(value, caret);
+    setManagingPhrases(false);
     const slashMatch = selectedSkill === null ? /^\/([^\n]*)$/.exec(value) : null;
-    setSlashQuery(slashMatch ? (slashMatch[1] ?? "") : null);
+    const nextSlash = slashMatch?.[1] ?? null;
+    if (draftScope && nextSlash !== null && slashQuery === null) {
+      setPhrases(readComposerPhrases(draftScope));
+    }
+    setSlashQuery(nextSlash);
   }
 
   function applyNativeEdit(edit: NativeEdit, after: ComposerMentionRange) {
@@ -421,6 +440,33 @@ export function ThreadComposer({
     pendingNativeEdit.current = null;
     setSlashQuery(null);
     onSlashAction(action);
+  }
+
+  function pickPhrase(option: string | null) {
+    if (slashQuery === null || draftRef.current !== `/${slashQuery}`) return;
+    const text = option ?? "";
+    pendingNativeEdit.current = null;
+    draftRef.current = text;
+    setDraft(text);
+    updateBindings([]);
+    selectMention(null);
+    const end = text.length;
+    nativeSelection.current = { start: end, end };
+    selectionHistory.current = [nativeSelection.current];
+    completedSelection.current = end;
+    setSelection(nativeSelection.current);
+    setMentionQuery(null);
+    setSlashQuery(null);
+    if (option === null) setManagingPhrases(true);
+    else inputRef.current?.focus();
+  }
+
+  function changePhrase(phrase: string, remove: boolean) {
+    if (!draftScope) return false;
+    const next = updateComposerPhrases(draftScope, phrase, remove);
+    if (next === null) return false;
+    setPhrases(next);
+    return true;
   }
 
   const composerPillStyle = {
@@ -505,7 +551,10 @@ export function ThreadComposer({
           ))}
         </ScrollView>
       ) : null}
-      {slashSkillOptions.length || slashActionOptions.length ? (
+      {managingPhrases ||
+      phraseOptions.length ||
+      slashSkillOptions.length ||
+      slashActionOptions.length ? (
         <ScrollView
           testID="slash-picker"
           keyboardShouldPersistTaps="handled"
@@ -520,6 +569,44 @@ export function ThreadComposer({
             overflow: "hidden",
           }}
         >
+          {managingPhrases ? (
+            <ComposerPhraseManager
+              phrases={phrases}
+              onChange={changePhrase}
+              onClose={() => {
+                setManagingPhrases(false);
+                inputRef.current?.focus();
+              }}
+            />
+          ) : null}
+          {phraseOptions.map((option) => (
+            <Pressable
+              key={option === null ? "manage" : `phrase:${option}`}
+              accessibilityRole="button"
+              accessibilityLabel={option ?? t`Saved phrases`}
+              onPress={() => pickPhrase(option)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                minHeight: 44,
+                paddingHorizontal: 14,
+              }}
+            >
+              <NativeSymbol
+                ios="bookmark"
+                android="bookmark-outline"
+                size={16}
+                color={tokens.mutedForeground}
+              />
+              <Text
+                numberOfLines={1}
+                style={{ color: tokens.foreground, fontSize: 14, flexShrink: 1 }}
+              >
+                {option ?? t`Saved phrases`}
+              </Text>
+            </Pressable>
+          ))}
           {slashSkillOptions.map((skill) => (
             <Pressable
               key={skill.id}

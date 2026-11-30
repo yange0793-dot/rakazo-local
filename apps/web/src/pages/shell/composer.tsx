@@ -2,8 +2,10 @@ import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry, ThreadMessage } from "@rakazo/contracts";
 import type { ComposerMention, ComposerMentionRange, SlashActionId } from "@rakazo/core";
 import {
+  clampMentionHighlightIndex,
   composerMentionQuery,
   composerMentionsForPrompt,
+  composerPhraseOptions,
   composerSelectedMentions,
   mentionChipKey,
   newClientId,
@@ -46,6 +48,7 @@ import {
   writeComposerDraft,
   writeComposerRetryNonce,
 } from "../../lib/composer-draft";
+import { readComposerPhrases, updateComposerPhrases } from "../../lib/composer-phrases";
 import { hasOpenDialog } from "../../lib/has-open-dialog";
 import { usePageSession } from "../../lib/pages";
 import { isFilePaste } from "../../lib/pending-attachments";
@@ -60,6 +63,7 @@ import {
   PendingAttachmentChips,
   SlashPicker,
 } from "./composer-parts";
+import { ComposerPhraseManager } from "./composer-phrase-manager";
 import { isApplePlatform, isEditableTarget, primaryModifier } from "./shell-shortcuts";
 import { useComposerFileDrop } from "./use-composer-file-drop";
 import { useComposerLayout } from "./use-composer-layout";
@@ -101,6 +105,7 @@ const ComposerBody = memo(function Composer({
   onSlashOpen,
   onSlashAction,
   draftKey,
+  phraseOwnerId,
   enterToSend,
   sendColors,
   docked = false,
@@ -144,6 +149,7 @@ const ComposerBody = memo(function Composer({
   onSlashOpen?: () => void;
   onSlashAction?: (action: SlashActionId) => void;
   draftKey: string;
+  phraseOwnerId?: string;
   enterToSend: boolean;
   /** The bot's color, as your messages to it wear it; the send button matches them. */
   sendColors?: { background: string; foreground: string };
@@ -190,10 +196,16 @@ const ComposerBody = memo(function Composer({
   }
   const pendingCaret = useRef<ComposerMentionRange | null>(null);
   const completedSelection = useRef<number | null>(null);
+  const [phrases, setPhrases] = useState(() =>
+    phraseOwnerId ? readComposerPhrases(phraseOwnerId) : [],
+  );
+  const [managingPhrases, setManagingPhrases] = useState(false);
+  const [highlightedPhrase, setHighlightedPhrase] = useState(0);
   const {
     knownMentions,
     setMentionQuery,
     setMentionHighlightKey,
+    slashQuery,
     setSlashQuery,
     selectedSkill,
     setSelectedSkill,
@@ -201,6 +213,7 @@ const ComposerBody = memo(function Composer({
     insertMention,
     insertSkill,
     runSlashAction,
+    fillSlashDraft,
     removeSkill,
     mentionListboxId,
     mentionOptions,
@@ -220,9 +233,34 @@ const ComposerBody = memo(function Composer({
     pendingCaret,
     markEdited,
     commitComposition,
-    onSlashOpen,
+    onSlashOpen: () => {
+      if (phraseOwnerId) setPhrases(readComposerPhrases(phraseOwnerId));
+      onSlashOpen?.();
+    },
     onSlashAction,
   });
+  const phraseOptions =
+    phraseOwnerId && !disabled && !managingPhrases && !mentionPickerOpen
+      ? composerPhraseOptions(phrases, slashQuery)
+      : [];
+  const activePhraseIndex = clampMentionHighlightIndex(highlightedPhrase, phraseOptions.length);
+  const pickerOpen = mentionPickerOpen || phraseOptions.length > 0;
+
+  function pickPhrase(option: string | null) {
+    if (option !== null) {
+      fillSlashDraft(option, true);
+    } else if (fillSlashDraft("", false)) {
+      setManagingPhrases(true);
+    }
+  }
+
+  function changePhrase(phrase: string, remove: boolean) {
+    if (!phraseOwnerId) return false;
+    const next = updateComposerPhrases(phraseOwnerId, phrase, remove);
+    if (next === null) return false;
+    setPhrases(next);
+    return true;
+  }
   const onCall = useCallSession() !== null;
   const talk = useHoldToTalk({
     transcribe: dictationTranscribe,
@@ -445,6 +483,7 @@ const ComposerBody = memo(function Composer({
     const end = edit.caret ?? nativeEnd;
     if (edit.caret !== null) pendingCaret.current = { start: caret, end };
     commitComposition({ text: value, bindings: edit.bindings });
+    setHighlightedPhrase(0);
     updatePickers(value, caret, end, edit.bindings);
   }
 
@@ -653,12 +692,26 @@ const ComposerBody = memo(function Composer({
           onHighlight={(mention) => setMentionHighlightKey(mentionChipKey(mention))}
         />
       ) : null}
-      {showSlashPicker ? (
+      {managingPhrases && !disabled ? (
+        <ComposerPhraseManager
+          phrases={phrases}
+          onChange={changePhrase}
+          onClose={() => {
+            setManagingPhrases(false);
+            textareaRef.current?.focus();
+          }}
+        />
+      ) : !disabled && (showSlashPicker || phraseOptions.length > 0) ? (
         <SlashPicker
           skills={slashSkillOptions}
           actions={slashActionOptions}
           onSkill={insertSkill}
           onAction={runSlashAction}
+          phraseOptions={phraseOptions}
+          phraseListboxId={mentionListboxId}
+          activePhraseIndex={activePhraseIndex}
+          onPhrase={pickPhrase}
+          onHighlightPhrase={setHighlightedPhrase}
         />
       ) : null}
       <div
@@ -721,6 +774,7 @@ const ComposerBody = memo(function Composer({
               value={draft}
               onChange={(event) => {
                 completedSelection.current = null;
+                setManagingPhrases(false);
                 updateDraft(
                   event.target.value,
                   event.target.selectionStart,
@@ -764,10 +818,16 @@ const ComposerBody = memo(function Composer({
                   metaKey: event.metaKey,
                   enterToSend,
                   isComposing: event.nativeEvent.isComposing || event.keyCode === 229,
-                  optionCount: mentionOptions.length,
-                  highlightedIndex: activeMentionIndex,
+                  optionCount: phraseOptions.length || mentionOptions.length,
+                  highlightedIndex: phraseOptions.length ? activePhraseIndex : activeMentionIndex,
                 });
                 if (action.type === "complete") {
+                  const phrase = phraseOptions[action.index];
+                  if (phrase !== undefined) {
+                    event.preventDefault();
+                    pickPhrase(phrase);
+                    return;
+                  }
                   const mention = mentionOptions[action.index];
                   if (!mention) return;
                   event.preventDefault();
@@ -776,11 +836,19 @@ const ComposerBody = memo(function Composer({
                 }
                 if (action.type === "move") {
                   event.preventDefault();
+                  if (phraseOptions.length) {
+                    setHighlightedPhrase(action.index);
+                    return;
+                  }
                   setMentionHighlightKey(mentionChipKey(mentionOptions[action.index]!));
                   return;
                 }
                 if (action.type === "dismiss") {
                   event.preventDefault();
+                  if (phraseOptions.length) {
+                    setSlashQuery(null);
+                    return;
+                  }
                   completedSelection.current = event.currentTarget.selectionStart;
                   setMentionQuery(null);
                   setMentionHighlightKey(null);
@@ -788,7 +856,8 @@ const ComposerBody = memo(function Composer({
                 }
                 if (action.type === "send") {
                   event.preventDefault();
-                  void send();
+                  // Holding the Enter that picked a phrase must not submit the filled draft.
+                  if (!event.repeat) void send();
                   return;
                 }
                 if (
@@ -825,9 +894,13 @@ const ComposerBody = memo(function Composer({
               role="combobox"
               aria-autocomplete="list"
               aria-haspopup="listbox"
-              aria-expanded={mentionPickerOpen}
-              aria-controls={mentionPickerOpen ? mentionListboxId : undefined}
-              aria-activedescendant={activeMentionOptionId}
+              aria-expanded={pickerOpen}
+              aria-controls={pickerOpen ? mentionListboxId : undefined}
+              aria-activedescendant={
+                phraseOptions.length
+                  ? `${mentionListboxId}-option-${activePhraseIndex}`
+                  : activeMentionOptionId
+              }
               name="chat-message"
               autoComplete="off"
               dir="auto"
@@ -888,7 +961,10 @@ export function Composer(props: Omit<ComponentProps<typeof ComposerBody>, "docke
   return (
     <>
       <div ref={slot} className="contents" />
-      {createPortal(<ComposerBody {...props} docked={dockNode !== null} />, host)}
+      {createPortal(
+        <ComposerBody key={props.phraseOwnerId} {...props} docked={dockNode !== null} />,
+        host,
+      )}
     </>
   );
 }

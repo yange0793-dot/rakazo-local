@@ -20,6 +20,7 @@ const input = vi.hoisted(() => ({
   key: (_event: { nativeEvent: { key: string } }) => {},
   select: (_event: { nativeEvent: { selection: { start: number; end: number } } }) => {},
 }));
+const phraseInput = vi.hoisted(() => ({ change: (_value: string) => {} }));
 const mentionApi = vi.hoisted(() => ({ rpc: vi.fn(), capture: vi.fn(), generation: 1 }));
 vi.mock("./api-server", () => ({}));
 vi.mock("./api-live", () => ({}));
@@ -45,7 +46,7 @@ vi.mock("expo-file-system", () => {
     }
   }
   class File {
-    readonly uri: string;
+    uri: string;
     constructor(...parts: unknown[]) {
       this.uri = path(parts);
     }
@@ -69,6 +70,8 @@ vi.mock("expo-file-system", () => {
       }
       files.set(destination.uri, files.get(this.uri) ?? "");
       files.delete(this.uri);
+      // Expo updates the source object's URI after a successful move.
+      this.uri = destination.uri;
     }
     textSync() {
       return files.get(this.uri) ?? "";
@@ -148,6 +151,8 @@ vi.mock("react-native", () => {
       selection,
       style,
       scrollEnabled,
+      testID,
+      value,
     }: {
       ref?: Ref<HTMLInputElement>;
       children?: ReactNode;
@@ -157,7 +162,13 @@ vi.mock("react-native", () => {
       selection?: { start: number; end: number };
       style: object;
       scrollEnabled?: boolean;
+      testID?: string;
+      value?: string;
     }) => {
+      if (testID === "saved-phrase-input") {
+        phraseInput.change = onChangeText;
+        return createElement("input", { "data-testid": testID, value, readOnly: true });
+      }
       input.change = onChangeText;
       input.key = onKeyPress;
       input.select = onSelectionChange ?? (() => {});
@@ -1199,6 +1210,77 @@ describe("thread composer isolation", () => {
     expect(container.querySelector('[data-testid="slash-picker"]')).toBeNull();
     press("Call");
     expect(props.startVoiceCall).toHaveBeenCalledOnce();
+  });
+
+  it("keeps saved phrases local to the server and account and fills only editable draft text", () => {
+    const phrase = "只复核，不改文件";
+    render({ replyTargetId: "parent", replyQuote: "Original excerpt", attachmentIds: ["file-1"] });
+    expect(container.querySelector(labelled("Saved phrases"))).toBeNull();
+    type("/");
+    press("Saved phrases");
+    act(() => phraseInput.change(phrase));
+    press("Save");
+    press("Close saved phrases");
+
+    type("/不改");
+    press(phrase);
+    expect(field().value).toBe(phrase);
+    expect(composer.current!.snapshot()).toMatchObject({
+      promptText: phrase,
+      mentions: [],
+      skill: null,
+      replyTargetId: "parent",
+      replyQuote: "Original excerpt",
+      attachmentIds: ["file-1"],
+    });
+    type(`${phrase}。`);
+    expect(field().value).toBe(`${phrase}。`);
+
+    render({ userId: "user-b" });
+    type("/不改");
+    expect(container.querySelector(labelled(phrase))).toBeNull();
+    render({ apiBase: "https://other.test" });
+    type("/不改");
+    expect(container.querySelector(labelled(phrase))).toBeNull();
+    render({ threadKey: "bot-2" });
+    type("/不改");
+    press(phrase);
+    type("/");
+    press("Saved phrases");
+    press(phrase);
+    press("Remove");
+    press("Close saved phrases");
+    type("/不改");
+    expect(container.querySelector(labelled(phrase))).toBeNull();
+    expect(props.send).not.toHaveBeenCalled();
+    expect(props.onSlashAction).not.toHaveBeenCalled();
+    expect(mentionApi.rpc).not.toHaveBeenCalled();
+  });
+
+  it("keeps phrases after an interrupted native file move", () => {
+    type("/");
+    press("Saved phrases");
+    act(() => phraseInput.change("Keep this phrase"));
+    press("Save");
+    act(() => phraseInput.change("Keep this second phrase"));
+    disk.moveFails = true;
+    press("Save");
+    expect(container.textContent).toContain("Could not update saved phrases.");
+    disk.moveFails = false;
+    press("Close saved phrases");
+    type("/second");
+    press("Keep this second phrase");
+    expect(field().value).toBe("Keep this second phrase");
+
+    type("/");
+    press("Saved phrases");
+    act(() => phraseInput.change("Keep this third phrase"));
+    press("Save");
+    press("Close saved phrases");
+    render({ threadKey: "bot-2" });
+    type("/third");
+    press("Keep this third phrase");
+    expect(field().value).toBe("Keep this third phrase");
   });
 
   it("adds dictated words after the draft, and drops them once the draft is edited", () => {

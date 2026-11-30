@@ -112,6 +112,17 @@ export function useComposerTriggers({
     onSlashAction?.(action);
   }
 
+  function fillSlashDraft(text: string, restoreFocus: boolean): boolean {
+    if (slashQuery === null || draft !== `/${slashQuery}`) return false;
+    markEdited();
+    if (restoreFocus) pendingCaret.current = { start: text.length, end: text.length };
+    commitComposition({ text, bindings: [] });
+    setMentionQuery(null);
+    setMentionHighlightKey(null);
+    setSlashQuery(null);
+    return true;
+  }
+
   function removeSkill() {
     markEdited();
     setSelectedSkill(null);
@@ -168,6 +179,7 @@ export function useComposerTriggers({
     knownMentions,
     setMentionQuery,
     setMentionHighlightKey,
+    slashQuery,
     setSlashQuery,
     selectedSkill,
     setSelectedSkill,
@@ -175,6 +187,7 @@ export function useComposerTriggers({
     insertMention,
     insertSkill,
     runSlashAction,
+    fillSlashDraft,
     removeSkill,
     mentionListboxId,
     mentionOptions,

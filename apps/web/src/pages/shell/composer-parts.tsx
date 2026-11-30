@@ -3,7 +3,7 @@ import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
 import type { ComposerMention, SLASH_ACTIONS, SlashActionId } from "@rakazo/core";
 import { mentionChipKey, truncateSlashDescription } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
-import { ArrowUp, Box, Paperclip, Settings, Square, X } from "lucide-react";
+import { ArrowUp, Bookmark, Box, Paperclip, Settings, Square, X } from "lucide-react";
 import type { CSSProperties, RefObject } from "react";
 import type { useHoldToTalk } from "../../components/composer/HoldToTalk";
 import { HoldToTalkControls } from "../../components/composer/HoldToTalk";
@@ -119,18 +119,51 @@ export function SlashPicker({
   actions,
   onSkill,
   onAction,
+  phraseOptions,
+  phraseListboxId,
+  activePhraseIndex,
+  onPhrase,
+  onHighlightPhrase,
 }: {
   skills: AgentSkillCatalogEntry[];
   actions: ReadonlyArray<(typeof SLASH_ACTIONS)[number]>;
   onSkill: (skill: AgentSkillCatalogEntry) => void;
   onAction: (action: SlashActionId) => void;
+  phraseOptions: ReadonlyArray<string | null>;
+  phraseListboxId: string;
+  activePhraseIndex: number;
+  onPhrase: (option: string | null) => void;
+  onHighlightPhrase: (index: number) => void;
 }) {
   const { t } = useLingui();
   return (
     <div
       data-testid="slash-picker"
-      className="mb-2 overflow-hidden rounded-[14px] border border-border bg-muted"
+      className="rk-scroll mb-2 max-h-[35dvh] overflow-y-auto rounded-[14px] border border-border bg-muted"
     >
+      {phraseOptions.length ? (
+        <div id={phraseListboxId} role="listbox" aria-label={t`Saved phrases`}>
+          {phraseOptions.map((phrase, index) => (
+            <button
+              key={phrase === null ? "manage" : `phrase:${phrase}`}
+              id={`${phraseListboxId}-option-${index}`}
+              type="button"
+              role="option"
+              aria-selected={index === activePhraseIndex}
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseMove={() => onHighlightPhrase(index)}
+              onClick={() => onPhrase(phrase)}
+              className="flex w-full items-center gap-3 px-4 py-2.5 text-start aria-selected:bg-accent hover:bg-accent"
+            >
+              <Bookmark size={16} strokeWidth={1.7} className="shrink-0 text-muted-foreground" />
+              <span dir="auto" className="min-w-0 truncate text-body text-foreground">
+                {phrase ?? t`Saved phrases`}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       {skills.map((skill) => (
         <button
           key={skill.id}
