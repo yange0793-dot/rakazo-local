@@ -1053,6 +1053,9 @@ model Run {
   clientNonce          String?
   sourceMessageId      String?
   sourceMessage        Message?          @relation("RunSourceMessage", fields: [sourceMessageId], references: [id], onDelete: SetNull)
+  delegatedFromRunId    String?
+  delegatedFromRun      Run?              @relation("RunDelegations", fields: [delegatedFromRunId], references: [id], onDelete: SetNull)
+  delegatedRuns        Run[]             @relation("RunDelegations")
   routineId            String?
   routine              Routine?          @relation(fields: [routineId], references: [id], onDelete: SetNull)
   // The failed routine run this run retries. Unique, so a run is retried at most once.
@@ -1098,6 +1101,7 @@ model Run {
   @@index([botId, createdAt])
   @@index([taskId])
   @@index([sourceMessageId])
+  @@index([delegatedFromRunId])
   @@index([threadId, status, createdAt])
   @@index([threadId, createdAt, id])
   @@index([userId, status, createdAt])

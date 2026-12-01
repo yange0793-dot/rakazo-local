@@ -15,11 +15,14 @@ import type { PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
+  IsolationError,
   isUniqueViolation,
+  lockSpaceGroup,
   ManagedWorkError,
   recordWorkEventInTransaction,
   spaceTakesWork,
   THREAD_LOCK_TRANSACTION_OPTIONS,
+  touchGroupUpdatedAt,
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -93,6 +96,8 @@ export async function messageBot(
     message: string;
     intent?: BotMessageIntent;
     deliveryKey?: string;
+    /** False for one-off work; an existing source ticket is always inherited. */
+    managedWork?: boolean;
     ticket_id?: string;
     new_task?: boolean;
     dependencies?: ManagedWorkDependency[];
@@ -111,12 +116,26 @@ export async function messageBot(
 
   const sourceContext = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
   const intent = input.intent ?? "request";
+  const returnUnavailable = {
+    ok: false as const,
+    error: "The original request is no longer available.",
+    returnUnavailable: true as const,
+  };
+  if (options?.allowTerminalSource && !sourceContext) return returnUnavailable;
   if (input.new_task !== undefined && typeof input.new_task !== "boolean")
     return { ok: false as const, error: "new_task must be a boolean" };
   if (input.new_task && (intent !== "request" || input.ticket_id))
     return {
       ok: false as const,
       error: "new_task requires a request without ticket_id",
+    };
+  if (
+    input.managedWork === false &&
+    (input.ticket_id !== undefined || input.new_task || input.dependencies?.length)
+  )
+    return {
+      ok: false as const,
+      error: "ticket_id, new_task, and dependencies require managed_work",
     };
   const supplemental = intent === "fyi" || intent === "status";
   const managedIntent = intent === "request" || supplemental;
@@ -136,17 +155,24 @@ export async function messageBot(
     botId: input.bot_id,
     name: input.confirm_name,
   });
-  if (!target) return { ok: false as const, error: "no bot found with that id or name" };
+  if (!target)
+    return options?.allowTerminalSource
+      ? returnUnavailable
+      : { ok: false as const, error: "no bot found with that id or name" };
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
-  if (!target.thread)
-    return { ok: false as const, error: `${target.name} has no chat to deliver to` };
-  const returnsToSender =
-    options?.allowTerminalSource === true &&
+  const outcomeReply =
     (intent === "result" || intent === "status") &&
     (sourceContext?.intent === undefined ||
       sourceContext.intent === "request" ||
       sourceContext.intent === "question") &&
     sourceContext?.fromBotId === target.id;
+  const sourceReply =
+    outcomeReply ||
+    ((intent === "request" || intent === "question") &&
+      sourceContext?.fromBotId === target.id &&
+      Boolean(sourceContext.returnToMessageId) &&
+      (!input.replyToId || input.replyToId === sourceContext.returnToMessageId));
+  const returnsToSender = options?.allowTerminalSource === true && outcomeReply;
   if (botMessageHopExhausted(hop) && !returnsToSender) {
     return {
       ok: false as const,
@@ -155,7 +181,23 @@ export async function messageBot(
     };
   }
 
-  const targetThreadId = target.thread.id;
+  // This first read only locates the locks. Validate the saved exchange again under them.
+  const returnTarget =
+    sourceReply && sourceContext?.returnToMessageId
+      ? await deps.prisma.message.findFirst({
+          where: {
+            id: sourceContext.returnToMessageId,
+            role: "bot",
+            botId: target.id,
+            thread: { spaceId: run.spaceId },
+          },
+          select: { id: true, threadId: true, thread: { select: { groupId: true } } },
+        })
+      : null;
+  if (sourceReply && !returnTarget) return returnUnavailable;
+  if (!returnTarget && !target.thread)
+    return { ok: false as const, error: `${target.name} has no chat to deliver to` };
+  const targetThreadId = returnTarget?.threadId ?? target.thread!.id;
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
@@ -224,6 +266,7 @@ export async function messageBot(
     | {
         ok: false;
         error: string;
+        returnUnavailable?: true;
       }
     | {
         ok: true;
@@ -241,8 +284,84 @@ export async function messageBot(
       deps.prisma.$transaction(async (tx) => {
         if (!(await spaceTakesWork(tx, run.spaceId)))
           return { ok: false as const, error: "this Space is being deleted" };
-        for (const threadId of [run.threadId, targetThreadId].sort()) {
+        if (returnTarget?.thread.groupId) {
+          try {
+            await lockSpaceGroup(tx, run, returnTarget.thread.groupId);
+          } catch (error) {
+            if (error instanceof IsolationError) return returnUnavailable;
+            throw error;
+          }
+        }
+        for (const threadId of [...new Set([run.threadId, targetThreadId])].sort()) {
           await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
+        }
+        if (returnTarget) {
+          const source = run.sourceMessageId
+            ? await tx.message.findFirst({
+                where: {
+                  id: run.sourceMessageId,
+                  threadId: run.threadId,
+                  role: "user",
+                  authorUserId: null,
+                  sourceRuns: {
+                    some: {
+                      id: run.id,
+                      spaceId: run.spaceId,
+                      botId: run.botId,
+                      userId: run.userId,
+                    },
+                  },
+                },
+                select: { blocks: true },
+              })
+            : null;
+          const context = botMessageContext(
+            Array.isArray(source?.blocks) ? (source.blocks as MessageBlock[]) : [],
+          );
+          const origin = await tx.message.findFirst({
+            where: {
+              id: returnTarget.id,
+              threadId: targetThreadId,
+              role: "bot",
+              botId: target.id,
+              thread: {
+                spaceId: run.spaceId,
+                externalConversationId: null,
+                ...(returnTarget.thread.groupId
+                  ? {
+                      group: {
+                        id: returnTarget.thread.groupId,
+                        spaceId: run.spaceId,
+                        archivedAt: null,
+                        members: { some: { botId: target.id } },
+                      },
+                    }
+                  : { botId: target.id }),
+              },
+            },
+            select: { blocks: true },
+          });
+          const sentBlocks = Array.isArray(origin?.blocks) ? (origin.blocks as MessageBlock[]) : [];
+          if (
+            context?.fromBotId !== target.id ||
+            context.returnToMessageId !== returnTarget.id ||
+            (outcomeReply &&
+              context.intent !== undefined &&
+              context.intent !== "request" &&
+              context.intent !== "question") ||
+            !sentBlocks.some(
+              (block) =>
+                block.kind === "bot_message_sent" &&
+                block.toBotId === run.botId &&
+                (block.intent ?? "request") === (context.intent ?? "request"),
+            )
+          )
+            return returnUnavailable;
+          if (input.replyToId && input.replyToId !== returnTarget.id)
+            return {
+              ok: false as const,
+              error: "reply_to_message_id does not name the original request",
+            };
         }
         // Claim the delivery key inside the transaction so a concurrent retry
         // either sees the winner or loses on the unique (threadId, clientNonce).
@@ -254,21 +373,22 @@ export async function messageBot(
           if (already) return { ok: true as const, replayed: true as const, messageId: already.id };
         }
 
+        const sourceRunWhere = {
+          id: run.id,
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          userId: run.userId,
+          status: options?.allowTerminalSource ? { in: ["completed", "failed"] } : "running",
+        };
         const senderStillRunning = await tx.run.findFirst({
-          where: {
-            id: run.id,
-            spaceId: run.spaceId,
-            threadId: run.threadId,
-            botId: run.botId,
-            userId: run.userId,
-            status: options?.allowTerminalSource
-              ? { in: ["completed", "failed", "cancelled"] }
-              : "running",
-          },
+          where: sourceRunWhere,
           select: { id: true, ticketId: true, workControlEpoch: true },
         });
         if (!senderStillRunning)
-          return { ok: false as const, error: "source run is no longer active" };
+          return returnTarget && options?.allowTerminalSource
+            ? returnUnavailable
+            : { ok: false as const, error: "source run is no longer active" };
 
         // Re-read the target inside the transaction: it can be archived between
         // resolving it above and committing here.
@@ -281,17 +401,24 @@ export async function messageBot(
           select: { id: true },
         });
         if (!stillAddressable)
-          return { ok: false as const, error: `${target.name} is no longer available` };
+          return returnTarget
+            ? returnUnavailable
+            : { ok: false as const, error: `${target.name} is no longer available` };
 
-        // An explicit reply must point at something the recipient can see in its own chat.
+        // Both explicit and inferred replies must be visible in the delivery thread.
         // Validate before the sender echo is written; returning from this callback commits.
-        const explicitReplyTo = input.replyToId
+        const replyId =
+          input.replyToId ??
+          (sourceContext?.fromBotId === target.id && intent !== "fyi"
+            ? sourceContext.returnToMessageId
+            : undefined);
+        const validatedReply = replyId
           ? await tx.message.findFirst({
-              where: { id: input.replyToId, threadId: targetThreadId },
+              where: { id: replyId, threadId: targetThreadId },
               select: { id: true },
             })
           : undefined;
-        if (input.replyToId && !explicitReplyTo)
+        if (input.replyToId && !validatedReply)
           return {
             ok: false as const,
             error: `reply_to_message_id does not name a message in ${target.name}'s chat`,
@@ -410,13 +537,11 @@ export async function messageBot(
             };
           }
         }
-        const replyToMessageId =
-          explicitReplyTo?.id ??
-          (sourceContext?.fromBotId === target.id && intent !== "fyi"
-            ? sourceContext.returnToMessageId
-            : undefined);
+        const replyToMessageId = validatedReply?.id;
         const managed =
-          enableManaged && (intent === "request" || supplementalTicketId)
+          enableManaged &&
+          (input.managedWork !== false || Boolean(senderStillRunning.ticketId)) &&
+          (intent === "request" || supplementalTicketId)
             ? await prepareManagedWorkInTransaction(tx, {
                 run,
                 ownerBotId: target.id,
@@ -428,6 +553,14 @@ export async function messageBot(
                 dependencies: input.dependencies,
               })
             : undefined;
+        // Stop locks the delegation tree after threads and tickets. Hold the source
+        // in that same order so it cannot be cancelled while this dispatch adds a child.
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${run.id} FOR SHARE`;
+        if (!(await tx.run.findFirst({ where: sourceRunWhere, select: { id: true } }))) {
+          if (returnTarget && options?.allowTerminalSource) return returnUnavailable;
+          // Managed preparation may already have written tickets; roll those writes back too.
+          throw new ManagedWorkError("source run is no longer active");
+        }
         // Echo into the sender's chat in the same transaction so a failed notify
         // cannot leave one side delivered and the other blank.
         const outbound = await createThreadMessageInTransaction(tx, {
@@ -499,6 +632,9 @@ export async function messageBot(
                   status: "queued",
                   trigger: "bot_message",
                   sourceMessageId: inbound.id,
+                  ...(intent === "request" || intent === "question"
+                    ? { delegatedFromRunId: run.id }
+                    : {}),
                   ...(managed
                     ? {
                         ticketId: managed.ticket.id,
@@ -555,6 +691,8 @@ export async function messageBot(
           lease: runLeaseFor(deps, run.id),
           payload: { messageId: outbound.id, role: "bot", blocks: [outboundBlock] },
         });
+        if (returnTarget?.thread.groupId)
+          await touchGroupUpdatedAt(tx, returnTarget.thread.groupId);
         return {
           ok: true as const,
           messageId: inbound.id,
@@ -645,8 +783,16 @@ export async function returnBotMessageOutcome(
 ) {
   const linked = await deps.prisma.run.findFirst({
     where: { id: run.id, spaceId: run.spaceId, userId: run.userId },
-    select: { ticketId: true, ticket: { select: { managedVersion: true, parentTicketId: true } } },
+    select: {
+      status: true,
+      ticketId: true,
+      ticket: { select: { managedVersion: true, parentTicketId: true } },
+    },
   });
+  if (linked?.status === "cancelled") {
+    await markBotOutcomeReturned(deps.prisma, run.id);
+    return true;
+  }
   if (linked?.ticket?.managedVersion && linked.ticketId) {
     if (linked.ticket.parentTicketId)
       await deps.prisma.$transaction((tx) =>
@@ -716,8 +862,9 @@ export async function returnBotMessageOutcome(
       forceUnread: options?.forceUnread,
     },
   );
-  if (outcome.ok) await markBotOutcomeReturned(deps.prisma, run.id);
-  return outcome.ok;
+  const handled = outcome.ok || ("returnUnavailable" in outcome && outcome.returnUnavailable);
+  if (handled) await markBotOutcomeReturned(deps.prisma, run.id);
+  return Boolean(handled);
 }
 
 async function markBotOutcomeReturned(prisma: PrismaClient, runId: string) {

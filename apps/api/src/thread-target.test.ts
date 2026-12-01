@@ -5114,7 +5114,7 @@ describe("stopThreadRuns", () => {
       user: { findMany: vi.fn().mockResolvedValue([]) },
       spaceMember: { count: vi.fn().mockResolvedValue(1) },
       $executeRaw: vi.fn(async () => 0),
-      $queryRaw: vi.fn(),
+      $queryRaw: vi.fn(async () => []),
       thread: {
         findUnique: vi.fn(async () => ({ userId: "user-1" })),
         update: vi.fn(async () => ({ nextEventSeq: ++nextEventSeq })),

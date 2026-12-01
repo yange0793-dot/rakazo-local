@@ -1306,7 +1306,7 @@ async function deliverPeerMessage(
       botId: peer.id,
       threadId: thread.id,
       prompt: "Synthetic peer turn",
-      status: "completed",
+      status: "running",
     },
   });
   const run = await prisma.run.create({
@@ -1316,18 +1316,24 @@ async function deliverPeerMessage(
       botId: peer.id,
       threadId: thread.id,
       taskId: task.id,
-      status: "completed",
+      status: "running",
       trigger: "user",
-      completedAt: new Date(),
     },
   });
   const sent = await messageBot(
     { prisma, events: createThreadEvents(prisma), jobs },
     { id: run.id, spaceId, threadId: thread.id, botId: peer.id, userId },
     peer,
-    { bot_id: targetBotId, message: text, intent: "request" },
-    { allowTerminalSource: true },
+    { bot_id: targetBotId, message: text, intent: "request", managedWork: false },
   );
+  // This synthetic turn ends after dispatch, just as a live peer's tool call does.
+  await prisma.$transaction(async (tx) => {
+    await tx.run.update({
+      where: { id: run.id },
+      data: { status: "completed", completedAt: new Date() },
+    });
+    await tx.task.update({ where: { id: task.id }, data: { status: "completed" } });
+  });
   if (!sent.ok) throw new EvalFailure("harness", `Peer message was not delivered: ${sent.error}`);
 }
 

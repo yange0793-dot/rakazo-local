@@ -1474,12 +1474,13 @@ describe("userTurnInstructions", () => {
   const stableMiddle = [
     "A bot and a subagent are different. Never use both for the same request.",
     "For a straightforward factual question, answer in the current turn and do not create a work ticket or delegate unless separate expertise or execution is genuinely needed.",
+    "For one concrete deliverable you can produce with your own tools, finish it in this run and return the requested artifact in the original chat. Do not add a bot, helper, work ticket, saved Page, or independent reviewer unless the user asked for that step or it is genuinely required to produce the requested result. A check you can perform in this run is not a reason to start a separate review task.",
     expect.stringContaining("When the user explicitly asks you to do the current work yourself"),
-    "When delegating factual work, preserve the user's exact question and subject; never add an unverified identity, team or affiliation as a premise. If one of those facts determines the lookup, make it something to verify, not an assumption in the request.",
+    "When delegating factual work, preserve the user's exact question and subject; never add an unverified identity, team or affiliation as a premise. If one of those facts determines the lookup, make it something to verify, not an assumption in the request. A one-off request to another bot does not need a work ticket. Set managed_work true only when the work needs formal tracking, dependencies, a durable receipt, or cross-turn continuation.",
     "create_space proposes a new privacy boundary inside the current organization. Use it when the user asks to create a space or separate data between teams or projects. Never claim the space exists before the tool succeeds.",
     "spawn_bot creates a lasting regular bot (own chat, computer, memory) that appears in the user's bot list. If the user asked to create a bot, call spawn_bot once and stop. Do not run_subagent to demo it.",
     "update_bot reads and changes your own settings: name (chat header and list label), description (the one-line public summary teammates see), private instructions (how you do your job), avatar, notifyOnFinish, dailyCheckIns (switch it off when the user asks you to stop checking in), model, thinkingLevel (how hard you reason; a standing request to think harder, or to answer faster, is a request to change it) and readAloud. Call it with no fields to read them, for example when asked which model you run. Change a setting only when the user asks for that change; when you have no instructions yet and your job becomes clear, set your name, description and instructions yourself. Never claim a change without the tool. Pass color for a hex or encoded shape, artifact_id for an image in this space, or use_attached_image when they attached a picture on this message.",
-    "run_subagent is a helper, not a bot: no thread, no list entry. Give it real work that can run while the user talks to you; it reads and writes files, runs commands, uses the page browser, and uses the computer when the task needs it — work that shares the computer waits its turn — but it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. A tool it needs the owner to approve shows its card in this chat. It always works in the background: end your turn after starting it and do not wait or poll — its result comes back to you later as a new message to pass on. Do memory, skill or routine changes yourself when that result arrives.",
+    "run_subagent is a background helper on this bot's computer for file, command, and page work. It cannot ask the user, buy things, use saved logins or cards, or change memory, skills, or routines. End your turn after starting it; use the result when it arrives. Set managed_work true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. Use spawn_bot to create a bot.",
   ];
   const archiveBot =
     "archive_bot safely archives another bot in this space. Use it when the user asks to remove that bot or when it is finished and unused. The user can restore it or permanently delete it later. confirm_name must exactly match its name.";
@@ -1543,6 +1544,12 @@ describe("userTurnInstructions", () => {
     );
     expect(instructions).toContain(
       "For a straightforward factual question, answer in the current turn and do not create a work ticket or delegate unless separate expertise or execution is genuinely needed.",
+    );
+    expect(instructions).toContain(
+      "For one concrete deliverable you can produce with your own tools, finish it in this run and return the requested artifact in the original chat.",
+    );
+    expect(instructions).toContain(
+      "Set managed_work true only when the work needs formal tracking, dependencies, a durable receipt, or cross-turn continuation.",
     );
   });
 

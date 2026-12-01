@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     name: "Servo",
     note: "Sent",
   })),
+  startBackgroundHelper: vi.fn(async (..._args: unknown[]) => ({ ok: true as const })),
   handoffToGroupBot: vi.fn(async (..._args: unknown[]) => ({ ok: true as const })),
   readWorkspaceFile: vi.fn(async (..._args: unknown[]) => ({
     bytes: new Uint8Array([1]),
@@ -25,6 +26,9 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 vi.mock("./bot-messages.js", () => ({ messageBot: mocks.messageBot }));
+vi.mock("./background-helpers.js", () => ({
+  startBackgroundHelper: mocks.startBackgroundHelper,
+}));
 vi.mock("./group-handoff.js", () => ({ handoffToGroupBot: mocks.handoffToGroupBot }));
 vi.mock("./run-tools-files.js", () => ({
   readWorkspaceFile: mocks.readWorkspaceFile,
@@ -43,7 +47,7 @@ function callWith(name: string, args: Record<string, unknown>) {
   } as unknown as ToolCall;
 }
 
-function context(servoComputerId: string) {
+function context(servoComputerId: string, ticketId?: string) {
   const listFiles = vi.fn(async (_computer: unknown, path: string) =>
     path === "bots/bot-coder" ? [{ path: "bots/bot-coder/site", kind: "directory" }] : [],
   );
@@ -53,7 +57,13 @@ function context(servoComputerId: string) {
   ]);
   const ctx = {
     deps: { prisma: { bot: { findMany } }, sandbox: { listFiles } },
-    run: { id: "run-1", spaceId: "space-1", userId: "user-1", threadId: "thread-1" },
+    run: {
+      id: "run-1",
+      spaceId: "space-1",
+      userId: "user-1",
+      threadId: "thread-1",
+      ...(ticketId ? { ticketId } : {}),
+    },
     bot: { id: "bot-coder", name: "Coder", computerId: "computer-team", computerSwitching: false },
     thread: { id: "thread-1", groupId: "group-1" },
     computer: { mode: "team", get: vi.fn(async () => ({ id: "computer-team" })) },
@@ -66,6 +76,88 @@ function context(servoComputerId: string) {
 
 describe("sending files to another bot", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("passes explicit tracking intent and leaves ticket inheritance to the transaction", async () => {
+    const { ctx } = context("computer-team");
+    await messagingTools.message_bot!(ctx, callWith("message_bot", {}));
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ managedWork: false }),
+    );
+
+    mocks.messageBot.mockClear();
+    await messagingTools.message_bot!(ctx, callWith("message_bot", { managed_work: true }));
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ managedWork: true }),
+    );
+
+    mocks.messageBot.mockClear();
+    const ticketed = context("computer-team", "parent-ticket").ctx;
+    await messagingTools.message_bot!(ticketed, callWith("message_bot", {}));
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ managedWork: false }),
+    );
+  });
+
+  it.each([
+    ["ticket continuation", { ticket_id: "ticket-1" }],
+    ["new work", { new_task: true }],
+    ["accepted prerequisite", { dependencies: [{ ticketId: "ticket-1", requirementsVersion: 1 }] }],
+  ])("keeps %s on the managed-work path", async (_label, args) => {
+    const { ctx } = context("computer-team");
+    await messagingTools.message_bot!(ctx, callWith("message_bot", args));
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ managedWork: true }),
+    );
+  });
+
+  it("leaves helper ticket inheritance to the transaction", async () => {
+    const { ctx } = context("computer-team");
+    await messagingTools.run_subagent!(
+      ctx,
+      callWith("run_subagent", { name: "reviewer", task: "Check this file." }),
+    );
+    expect(mocks.startBackgroundHelper).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ managedWork: false }),
+    );
+
+    mocks.startBackgroundHelper.mockClear();
+    const ticketed = context("computer-team", "parent-ticket").ctx;
+    await messagingTools.run_subagent!(
+      ticketed,
+      callWith("run_subagent", { name: "reviewer", task: "Check this file." }),
+    );
+    expect(mocks.startBackgroundHelper).toHaveBeenCalledWith(
+      ticketed,
+      expect.objectContaining({ managedWork: false }),
+    );
+
+    mocks.startBackgroundHelper.mockClear();
+    await messagingTools.run_subagent!(
+      ticketed,
+      callWith("run_subagent", {
+        name: "reviewer",
+        task: "Check this file.",
+        managed_work: true,
+      }),
+    );
+    expect(mocks.startBackgroundHelper).toHaveBeenCalledWith(
+      ticketed,
+      expect.objectContaining({ managedWork: true }),
+    );
+  });
 
   it("refuses more files than one message can carry before reading any", async () => {
     const { ctx, listFiles } = context("computer-team");

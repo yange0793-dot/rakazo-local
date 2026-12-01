@@ -19,6 +19,7 @@ import {
   createThreadMessageInTransaction,
   deleteTransientRunEvents,
   expireComputerExecutionLeases,
+  lockRunDelegationDescendantsInTransaction,
   requestManagedWorkStopInTransaction,
   THREAD_LOCK_TRANSACTION_OPTIONS,
 } from "@rakazo/db";
@@ -86,11 +87,18 @@ export function cancelThreadRuns(
           threadId: target.threadId,
         })
       : { ticketIds: [], runIds: [], executionIds: [] };
+    const runSources: Prisma.RunWhereInput[] = helperMessageId
+      ? [{ ...helpers, sourceMessageId: helperMessageId }]
+      : [{ threadId: target.threadId }, helpers, { id: { in: managed.runIds } }];
+    const delegatedRunIds = await lockRunDelegationDescendantsInTransaction(tx, {
+      spaceId: actor.spaceId,
+      OR: runSources,
+    });
+    if (delegatedRunIds.length) runSources.push({ id: { in: delegatedRunIds } });
     const cancelled = await tx.run.updateManyAndReturn({
       where: {
-        ...(helperMessageId
-          ? { ...helpers, sourceMessageId: helperMessageId }
-          : { OR: [{ threadId: target.threadId }, helpers, { id: { in: managed.runIds } }] }),
+        spaceId: actor.spaceId,
+        OR: runSources,
         status: { in: [...ACTIVE_RUN_STATUSES] },
       },
       data: { status: "cancelled", completedAt: new Date() },

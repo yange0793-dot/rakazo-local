@@ -31,6 +31,8 @@ function deps(
     uniqueConflictOnCommit?: boolean;
     transactionConflictOnce?: boolean;
     deletingSpace?: boolean;
+    returnGroupId?: string;
+    originIntent?: "request" | "question" | "result";
     /** Message ids returned by successive creates; the last id repeats. */
     messageIds?: string[];
   } = {},
@@ -45,6 +47,20 @@ function deps(
         : { blocks: options.hopBlocks ?? [] },
     );
   const messageIds = options.messageIds ?? ["message-1"];
+  const origin = {
+    id: "message-request",
+    threadId: options.returnGroupId ? "thread-group" : "thread-target",
+    thread: { groupId: options.returnGroupId ?? null },
+    blocks: [
+      {
+        kind: "bot_message_sent",
+        toBotId: run.botId,
+        toBotName: sender.name,
+        text: "research this",
+        intent: options.originIntent ?? "request",
+      },
+    ],
+  };
   let messageCreateCount = 0;
   const messageCreate = vi.fn(async (_args: unknown) => {
     const id = messageIds[Math.min(messageCreateCount, messageIds.length - 1)]!;
@@ -73,14 +89,19 @@ function deps(
     task: { create: vi.fn().mockResolvedValue({ id: "task-1" }) },
     message: {
       findUnique: messageFindUnique,
-      findFirst: vi.fn(async (args: { where?: { id?: string } }) =>
-        args?.where?.id ? { id: args.where.id } : null,
+      findFirst: vi.fn(
+        async (args: { where?: { id?: string; role?: string; sourceRuns?: unknown } }) => {
+          if (args.where?.sourceRuns) return { blocks: options.hopBlocks ?? [] };
+          if (args.where?.role === "bot") return origin;
+          return args.where?.id ? { id: args.where.id } : null;
+        },
       ),
       create: messageCreate,
       update: vi.fn().mockResolvedValue({}),
     },
     event: { create: vi.fn().mockResolvedValue({ seq: 7 }) },
     thread: { update: vi.fn().mockResolvedValue({}) },
+    chatGroup: { update: vi.fn().mockResolvedValue({}) },
   };
   /** Each time a chat was marked unread for its Space's members. */
   const unreadMarks = () =>
@@ -99,7 +120,11 @@ function deps(
           ],
         ),
     },
-    message: { findUnique: messageFindUnique, findMany: vi.fn().mockResolvedValue([]) },
+    message: {
+      findUnique: messageFindUnique,
+      findFirst: vi.fn().mockResolvedValue(origin),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     run: {
       findFirst: vi.fn().mockResolvedValue({ ticketId: null, ticket: null }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -167,6 +192,7 @@ describe("messaging another bot", () => {
           threadId: "thread-target",
           status: "queued",
           trigger: "bot_message",
+          delegatedFromRunId: run.id,
         }),
       }),
     );
@@ -210,6 +236,7 @@ describe("messaging another bot", () => {
     };
     expect(task.data.prompt).toContain('reply_to_message_id "message-outbound"');
     expect(task.data.prompt).not.toContain("message-inbound");
+    expect(harness.tx.run.create.mock.calls[0]?.[0].data).not.toHaveProperty("delegatedFromRunId");
   });
 
   it("refuses a reply to a message the recipient cannot see", async () => {
@@ -407,8 +434,8 @@ describe("messaging another bot", () => {
       { allowTerminalSource: true },
     );
     expect(sent.ok).toBe(true);
-    // The Space's lock, then both thread rows.
-    expect(harness.tx.$queryRaw).toHaveBeenCalledTimes(3);
+    // The Space's lock, both thread rows, then the source run.
+    expect(harness.tx.$queryRaw).toHaveBeenCalledTimes(4);
     expect(harness.tx.message.create).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -684,6 +711,20 @@ describe("hop lookup", () => {
 });
 
 describe("hardening", () => {
+  it("does not dispatch a child after cancellation wins the source run lock", async () => {
+    const h = deps();
+    h.tx.run.findFirst.mockResolvedValueOnce({ id: run.id }).mockResolvedValueOnce(null);
+    const sent = await messageBot(h.deps, run, sender, {
+      bot_id: "bot-target",
+      message: "Produce the report.",
+      managedWork: false,
+    });
+    expect(sent).toMatchObject({ ok: false, error: "source run is no longer active" });
+    expect(h.tx.message.create).not.toHaveBeenCalled();
+    expect(h.tx.run.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
   it("does not deliver twice when the tool call is re-executed", async () => {
     const harness = deps({ alreadyDelivered: { id: "message-1" } });
     const sent = await messageBot(harness.deps, run, sender, {
@@ -779,6 +820,255 @@ describe("hardening", () => {
 });
 
 describe("automatic outcome return", () => {
+  function groupReturn() {
+    return deps({
+      returnGroupId: "group-1",
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-target",
+          fromBotName: "Coordinator",
+          text: "research this",
+          hop: 1,
+          intent: "request",
+          returnToMessageId: "message-request",
+        },
+      ],
+    });
+  }
+
+  it.each(["result", "status"] as const)(
+    "returns an explicit %s to the original group and wakes its coordinator there",
+    async (intent) => {
+      const h = groupReturn();
+      const result = await messageBot(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        { bot_id: "bot-target", message: "done", intent, replyToId: "message-request" },
+      );
+      expect(result).toMatchObject({ ok: true });
+      expect(h.tx.message.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            threadId: "thread-group",
+            replyToMessageId: "message-request",
+          }),
+        }),
+      );
+      expect(h.tx.run.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ botId: "bot-target", threadId: "thread-group" }),
+        }),
+      );
+      expect(h.tx.run.create.mock.calls[0]?.[0].data).not.toHaveProperty("delegatedFromRunId");
+      expect(h.notify).toHaveBeenCalledWith("thread-group", 7);
+      expect(h.notify).not.toHaveBeenCalledWith("thread-target", expect.anything());
+      expect(h.tx.chatGroup.update).toHaveBeenCalledWith({
+        where: { id: "group-1" },
+        data: { updatedAt: expect.any(Date) },
+      });
+    },
+  );
+
+  it.each(["request", "question"] as const)(
+    "keeps a follow-up %s linked to its original group without an explicit reply id",
+    async (intent) => {
+      const h = groupReturn();
+      const sent = await messageBot(h.deps, { ...run, sourceMessageId: "message-source" }, sender, {
+        bot_id: "bot-target",
+        message: "Please clarify the sources.",
+        intent,
+      });
+      expect(sent).toMatchObject({ ok: true });
+      expect(h.tx.message.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            threadId: "thread-group",
+            replyToMessageId: "message-request",
+          }),
+        }),
+      );
+      expect(h.tx.run.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            botId: "bot-target",
+            threadId: "thread-group",
+            delegatedFromRunId: run.id,
+          }),
+        }),
+      );
+    },
+  );
+
+  it.each(["request", "question"] as const)(
+    "keeps a peer's follow-up %s linked after a result",
+    async (intent) => {
+      const h = deps({
+        originIntent: "result",
+        hopBlocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-target",
+            fromBotName: "Coordinator",
+            text: "The report is complete.",
+            intent: "result",
+            returnToMessageId: "message-request",
+          },
+        ],
+      });
+      const sent = await messageBot(h.deps, { ...run, sourceMessageId: "message-source" }, sender, {
+        bot_id: "bot-target",
+        message: "Check one more source.",
+        intent,
+      });
+      expect(sent).toMatchObject({ ok: true });
+      expect(h.tx.message.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            threadId: "thread-target",
+            replyToMessageId: "message-request",
+          }),
+        }),
+      );
+    },
+  );
+
+  it("preserves an explicitly different reply when asking the source bot a question", async () => {
+    const h = groupReturn();
+    const sent = await messageBot(h.deps, { ...run, sourceMessageId: "message-source" }, sender, {
+      bot_id: "bot-target",
+      message: "Clarify this other message.",
+      intent: "question",
+      replyToId: "message-in-target",
+    });
+    expect(sent).toMatchObject({ ok: true });
+    expect(h.tx.message.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          threadId: "thread-target",
+          replyToMessageId: "message-in-target",
+        }),
+      }),
+    );
+  });
+
+  it("returns an automatic result to the same group", async () => {
+    const h = groupReturn();
+    await expect(
+      returnBotMessageOutcome(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "finished",
+      ),
+    ).resolves.toBe(true);
+    expect(h.tx.task.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ threadId: "thread-group" }) }),
+    );
+    expect(h.enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("settles a late result whose origin was cleared after routing but before the lock", async () => {
+    const h = groupReturn();
+    h.tx.message.findFirst.mockResolvedValue(null);
+    await expect(
+      returnBotMessageOutcome(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "late result",
+      ),
+    ).resolves.toBe(true);
+    expect(h.tx.message.create).not.toHaveBeenCalled();
+    expect(h.tx.run.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.deps.prisma.run.updateMany).toHaveBeenCalled();
+  });
+
+  it("does not fall back to a private chat when the original request is gone", async () => {
+    const h = groupReturn();
+    vi.mocked(h.deps.prisma.message.findFirst).mockResolvedValue(null);
+    const result = await messageBot(h.deps, { ...run, sourceMessageId: "message-source" }, sender, {
+      bot_id: "bot-target",
+      message: "done",
+      intent: "result",
+    });
+    expect(result).toMatchObject({ ok: false, returnUnavailable: true });
+    expect(h.tx.message.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back when the source disappears between the automatic return's reads", async () => {
+    const h = groupReturn();
+    vi.mocked(h.deps.prisma.message.findUnique)
+      .mockResolvedValueOnce({
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-target",
+            fromBotName: "Coordinator",
+            text: "research this",
+            intent: "request",
+            returnToMessageId: "message-request",
+          },
+        ],
+      } as never)
+      .mockResolvedValue(null);
+    await expect(
+      returnBotMessageOutcome(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "Late result.",
+      ),
+    ).resolves.toBe(true);
+    expect(h.tx.message.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("settles a cancelled child without waking its still-visible origin", async () => {
+    const h = groupReturn();
+    vi.mocked(h.deps.prisma.run.findFirst).mockResolvedValue({
+      status: "cancelled",
+      ticketId: null,
+      ticket: null,
+    } as never);
+    await expect(
+      returnBotMessageOutcome(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "Stopped.",
+        "status",
+      ),
+    ).resolves.toBe(true);
+    expect(h.tx.message.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.deps.prisma.run.updateMany).toHaveBeenCalled();
+  });
+
+  it("does not wake the origin when cancellation wins after the first status read", async () => {
+    const h = groupReturn();
+    h.tx.run.findFirst.mockResolvedValue(null);
+    await expect(
+      returnBotMessageOutcome(
+        h.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "Stopped.",
+        "status",
+      ),
+    ).resolves.toBe(true);
+    expect(h.tx.run.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: { in: ["completed", "failed"] } }),
+      }),
+    );
+    expect(h.tx.run.create).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
   it("routes a delegated run's final text back to its coordinator", async () => {
     const harness = deps({
       hopBlocks: [
@@ -806,7 +1096,7 @@ describe("automatic outcome return", () => {
     expect(harness.tx.run.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          status: { in: ["completed", "failed", "cancelled"] },
+          status: { in: ["completed", "failed"] },
         }),
       }),
     );

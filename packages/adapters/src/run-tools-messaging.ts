@@ -247,6 +247,7 @@ export const messagingTools: ToolHandlers = {
         instructions: redactSecrets(String(args.instructions ?? "").trim(), ctx.secrets),
         modelProvider: String(args.model_provider ?? "").trim(),
         modelId: String(args.model_id ?? "").trim(),
+        managedWork: args.managed_work === true,
         executionId: call.executionId,
         effectKey: call.effectKey,
       }),
@@ -330,6 +331,11 @@ export const messagingTools: ToolHandlers = {
         message: delivered.message,
         intent: args.intent as "request" | "result" | "question" | "status" | "fyi" | undefined,
         deliveryKey: effectKey,
+        managedWork:
+          args.managed_work === true ||
+          args.ticket_id !== undefined ||
+          args.new_task === true ||
+          Boolean(dependencies.data?.length),
         ticket_id: args.ticket_id === undefined ? undefined : String(args.ticket_id),
         new_task: args.new_task,
         dependencies: dependencies.data,
