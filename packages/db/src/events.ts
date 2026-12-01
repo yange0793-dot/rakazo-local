@@ -49,6 +49,7 @@ import { isRecordNotFound } from "./prisma-errors.js";
 import type { RosterChange } from "./roster-changes.js";
 import { followRosterChanges, loadRosterScope, publishRosterChange } from "./roster-changes.js";
 import { createRowId } from "./row-id.js";
+import { lockRunDelegationDescendantsInTransaction } from "./run-delegations.js";
 import { deleteRunSecretsInTransaction } from "./run-secrets.js";
 import { isRunResponse, readRunTimingFields } from "./run-timing.js";
 import { RUN_TURN_CHECKPOINT_KIND } from "./run-turn-checkpoint.js";
@@ -494,16 +495,22 @@ export async function clearThread(
         data: { payload: Prisma.DbNull },
       });
     }
+    const runSources: Prisma.RunWhereInput[] = [
+      input.groupId
+        ? { threadId: input.threadId }
+        : { threadId: input.threadId, botId: input.botId },
+      helpers,
+      { id: { in: managed.runIds } },
+    ];
+    const delegatedRunIds = await lockRunDelegationDescendantsInTransaction(tx, {
+      spaceId: input.spaceId,
+      OR: runSources,
+    });
+    if (delegatedRunIds.length) runSources.push({ id: { in: delegatedRunIds } });
     const activeRuns = await tx.run.findMany({
       where: {
         spaceId: input.spaceId,
-        OR: [
-          input.groupId
-            ? { threadId: input.threadId }
-            : { threadId: input.threadId, botId: input.botId },
-          helpers,
-          { id: { in: managed.runIds } },
-        ],
+        OR: runSources,
         status: { in: ["queued", "leased", "running", "waiting_input", "waiting_takeover"] },
       },
       select: { id: true, taskId: true, userId: true, spaceId: true },

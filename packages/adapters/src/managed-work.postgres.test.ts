@@ -33,7 +33,10 @@ import {
   settleManagedWorkEventsForRun,
 } from "./managed-work-events.js";
 import { resumeManagedExternalInput } from "./managed-work-input.js";
+import type { RunContext } from "./run-context.js";
 import { claimRun, writeComputerRunRequeue } from "./run-lifecycle.js";
+import type { ToolCall } from "./run-tool-gate.js";
+import { messagingTools } from "./run-tools-messaging.js";
 import { attachWorkspaceFileToThread } from "./thread-artifacts.js";
 import { deliverTicketWork } from "./ticket-delivery.js";
 import { getTicket, updateTicket } from "./ticket-tools.js";
@@ -311,6 +314,386 @@ describePostgres("managed work coordination (PostgreSQL)", () => {
     });
     return stopped;
   }
+
+  function messagingContext() {
+    return {
+      deps: deps(),
+      run,
+      runId: run.id,
+      bot: { id: chief.id, name: chief.name },
+      thread: { id: chief.threadId, botId: chief.id },
+      model: { provider: "fixture", id: "model", thinkingLevel: null },
+      source: { ownerAuthoredRun: true },
+      secrets: [],
+    } as unknown as RunContext;
+  }
+
+  function toolCall(name: string, args: Record<string, unknown>) {
+    const key = randomUUID();
+    return {
+      name,
+      args,
+      executionId: key,
+      effectKey: key,
+      finish: async (result: unknown) => result,
+    } as ToolCall;
+  }
+
+  async function groupDelegation(intent: "request" | "question" = "request") {
+    const group = await fixtures.chatGroup.create({
+      data: {
+        spaceId,
+        userId,
+        name: "Report",
+        members: { create: [{ botId: chief.id }] },
+      },
+    });
+    const thread = await fixtures.thread.create({
+      data: { spaceId, userId, groupId: group.id, nextMessageSeq: 1 },
+    });
+    const originalSource = await fixtures.message.findUniqueOrThrow({
+      where: { id: run.sourceMessageId! },
+    });
+    // Message ciphertext is bound to its thread; create the group source in place.
+    const source = await fixtures.message.create({
+      data: {
+        threadId: thread.id,
+        seq: 0,
+        role: "user",
+        authorUserId: userId,
+        blocks: originalSource.blocks as Prisma.InputJsonValue,
+      },
+    });
+    await fixtures.task.update({ where: { id: run.taskId }, data: { threadId: thread.id } });
+    run = await fixtures.run.update({
+      where: { id: run.id },
+      data: { threadId: thread.id, sourceMessageId: source.id },
+    });
+    await fixtures.message.delete({ where: { id: originalSource.id } });
+    const sent = await within(() =>
+      messageBot(deps(), run, chief, {
+        bot_id: specialist.id,
+        message: "Verify the report for this group.",
+        intent,
+        managedWork: false,
+        deliveryKey: `${run.id}:group-delegation`,
+      }),
+    );
+    expect(sent).toMatchObject({ ok: true, managed: false });
+    const execution = await fixtures.run.findFirstOrThrow({
+      where: { spaceId, botId: specialist.id },
+    });
+    expect(execution).toMatchObject({ delegatedFromRunId: run.id, ticketId: null });
+    const outbound = await fixtures.message.findFirstOrThrow({
+      where: { threadId: thread.id, runId: run.id, role: "bot" },
+    });
+    return { group, thread, execution, outbound };
+  }
+
+  it.each([undefined, false])(
+    "inherits newly managed work in the same stale tool context (managed_work: %s)",
+    async (managed_work) => {
+      const ctx = messagingContext();
+      const first = await within(() =>
+        messagingTools.message_bot!(
+          ctx,
+          toolCall("message_bot", {
+            bot_id: specialist.id,
+            message: "Prepare the report.",
+            managed_work: true,
+          }),
+        ),
+      );
+      expect(first).toMatchObject({ ok: true, managed: true });
+      const delegated = await child();
+      const original = await runFor(delegated);
+      const parent = await work();
+      expect(ctx.run.ticketId).toBeNull();
+
+      const continued = await within(() =>
+        messagingTools.message_bot!(
+          ctx,
+          toolCall("message_bot", {
+            bot_id: specialist.id,
+            message: "Revise that report with the additional sources.",
+            ...(managed_work === undefined ? {} : { managed_work }),
+          }),
+        ),
+      );
+      expect(continued).toMatchObject({ ok: true, managed: true, ticketId: delegated.id });
+      expect(await fixtures.run.findUniqueOrThrow({ where: { id: original.id } })).toMatchObject({
+        status: "cancelled",
+      });
+      expect(
+        await fixtures.ticket.findUniqueOrThrow({ where: { id: delegated.id } }),
+      ).toMatchObject({
+        requirementsVersion: 2,
+      });
+      expect(await runFor(delegated)).toMatchObject({
+        delegatedFromRunId: run.id,
+        ticketId: delegated.id,
+        workRequirementsVersion: 2,
+      });
+
+      const helper = await within(() =>
+        messagingTools.run_subagent!(
+          ctx,
+          toolCall("run_subagent", { name: "checker", task: "Check the sources." }),
+        ),
+      );
+      expect(helper).toMatchObject({ ok: true, ticketId: expect.any(String) });
+      const helperRun = await fixtures.run.findFirstOrThrow({
+        where: { spaceId, trigger: "helper" },
+      });
+      expect(
+        await fixtures.ticket.findUniqueOrThrow({ where: { id: helperRun.ticketId! } }),
+      ).toMatchObject({ parentTicketId: parent.id });
+      expect(ctx.run.ticketId).toBeNull();
+    },
+  );
+
+  it("keeps a fresh helper unmanaged through the real tool handler", async () => {
+    const helper = await within(() =>
+      messagingTools.run_subagent!(
+        messagingContext(),
+        toolCall("run_subagent", { name: "checker", task: "Check the sources." }),
+      ),
+    );
+    expect(helper).toMatchObject({ ok: true });
+    const helperRun = await fixtures.run.findFirstOrThrow({
+      where: { spaceId, trigger: "helper" },
+    });
+    expect(helperRun.ticketId).toBeNull();
+    expect(await fixtures.ticket.count({ where: { spaceId } })).toBe(0);
+  });
+
+  it.each(["request", "question"] as const)(
+    "returns an automatic %s outcome to its original group and wakes only the coordinator",
+    async (intent) => {
+      const { thread, execution, outbound } = await groupDelegation(intent);
+      await fixtures.run.update({ where: { id: execution.id }, data: { status: "completed" } });
+      await expect(
+        within(() => returnBotMessageOutcome(deps(), execution, specialist, "Verified.")),
+      ).resolves.toBe(true);
+      const message = await fixtures.message.findFirstOrThrow({
+        where: { clientNonce: `bot-message:auto-outcome:${execution.id}` },
+      });
+      expect(message).toMatchObject({ threadId: thread.id, replyToMessageId: outbound.id });
+      const wake = await fixtures.run.findFirstOrThrow({
+        where: { sourceMessageId: message.id },
+      });
+      expect(wake).toMatchObject({
+        botId: chief.id,
+        threadId: thread.id,
+        trigger: "bot_message",
+        ticketId: null,
+        delegatedFromRunId: null,
+      });
+      expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+      expect(await fixtures.ticket.count({ where: { spaceId } })).toBe(0);
+    },
+  );
+
+  it.each(["result", "status"] as const)(
+    "returns an explicit %s to the original group using the saved outbound reply",
+    async (intent) => {
+      const { thread, execution, outbound } = await groupDelegation();
+      await fixtures.run.update({ where: { id: execution.id }, data: { status: "running" } });
+      const sent = await within(() =>
+        messageBot(deps(), execution, specialist, {
+          bot_id: chief.id,
+          intent,
+          message: "Sources verified.",
+          replyToId: outbound.id,
+          managedWork: false,
+          deliveryKey: `${execution.id}:explicit`,
+        }),
+      );
+      expect(sent).toMatchObject({ ok: true, managed: false });
+      const message = await fixtures.message.findFirstOrThrow({
+        where: { clientNonce: `bot-message:${execution.id}:explicit` },
+      });
+      expect(message).toMatchObject({ threadId: thread.id, replyToMessageId: outbound.id });
+      expect(
+        await fixtures.run.findFirstOrThrow({ where: { sourceMessageId: message.id } }),
+      ).toMatchObject({ botId: chief.id, threadId: thread.id, delegatedFromRunId: null });
+      expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+    },
+  );
+
+  it.each(["request", "question"] as const)(
+    "keeps an inferred %s reply linked to the original group request",
+    async (intent) => {
+      const { thread, execution, outbound } = await groupDelegation();
+      await fixtures.run.update({ where: { id: execution.id }, data: { status: "running" } });
+      const sent = await within(() =>
+        messageBot(deps(), execution, specialist, {
+          bot_id: chief.id,
+          intent,
+          message: "Please clarify the source.",
+          managedWork: false,
+          deliveryKey: `${execution.id}:clarification`,
+        }),
+      );
+      expect(sent).toMatchObject({ ok: true, managed: false });
+      const message = await fixtures.message.findFirstOrThrow({
+        where: { clientNonce: `bot-message:${execution.id}:clarification` },
+      });
+      expect(message).toMatchObject({ threadId: thread.id, replyToMessageId: outbound.id });
+      expect(
+        await fixtures.run.findFirstOrThrow({ where: { sourceMessageId: message.id } }),
+      ).toMatchObject({
+        botId: chief.id,
+        threadId: thread.id,
+        delegatedFromRunId: execution.id,
+      });
+      expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+      expect(await fixtures.ticket.count({ where: { spaceId } })).toBe(0);
+    },
+  );
+
+  it("does not wake a completed parent from its cancelled child's automatic status", async () => {
+    const { thread, execution, outbound } = await groupDelegation();
+    await fixtures.run.update({ where: { id: run.id }, data: { status: "completed" } });
+    await fixtures.run.update({ where: { id: execution.id }, data: { status: "cancelled" } });
+    const runCount = await fixtures.run.count({ where: { spaceId } });
+    enqueue.mockClear();
+    await expect(
+      within(() => returnBotMessageOutcome(deps(), execution, specialist, "Stopped.", "status")),
+    ).resolves.toBe(true);
+    expect(await fixtures.message.findUnique({ where: { id: outbound.id } })).not.toBeNull();
+    expect(await fixtures.run.count({ where: { spaceId } })).toBe(runCount);
+    expect(await fixtures.run.count({ where: { threadId: thread.id } })).toBe(1);
+    expect(
+      (await fixtures.run.findUniqueOrThrow({ where: { id: execution.id } })).botOutcomeReturnedAt,
+    ).not.toBeNull();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each(["deleted message", "archived group", "removed member", "deleted group"] as const)(
+    "settles a late group outcome without any private delivery after %s",
+    async (change) => {
+      const { group, execution, outbound } = await groupDelegation();
+      if (change === "deleted message")
+        await fixtures.message.delete({ where: { id: outbound.id } });
+      else if (change === "archived group")
+        await fixtures.chatGroup.update({
+          where: { id: group.id },
+          data: { archivedAt: new Date() },
+        });
+      else if (change === "removed member")
+        await fixtures.chatGroupMember.deleteMany({
+          where: { groupId: group.id, botId: chief.id },
+        });
+      else await fixtures.chatGroup.delete({ where: { id: group.id } });
+      await fixtures.run.update({ where: { id: execution.id }, data: { status: "completed" } });
+      const messagesBefore = await fixtures.message.count({ where: { thread: { spaceId } } });
+      const runsBefore = await fixtures.run.count({ where: { spaceId } });
+      enqueue.mockClear();
+      await expect(
+        within(() => returnBotMessageOutcome(deps(), execution, specialist, "Late result.")),
+      ).resolves.toBe(true);
+      expect(await fixtures.message.count({ where: { thread: { spaceId } } })).toBe(messagesBefore);
+      expect(await fixtures.run.count({ where: { spaceId } })).toBe(runsBefore);
+      expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+      expect(
+        (await fixtures.run.findUniqueOrThrow({ where: { id: execution.id } }))
+          .botOutcomeReturnedAt,
+      ).not.toBeNull();
+      expect(enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["user-authored source", "wrong sender", "wrong recipient"] as const)(
+    "refuses a group return with an invalid saved exchange: %s",
+    async (change) => {
+      const { execution, outbound } = await groupDelegation();
+      if (change === "user-authored source")
+        await fixtures.message.update({
+          where: { id: execution.sourceMessageId! },
+          data: { authorUserId: userId },
+        });
+      else if (change === "wrong sender")
+        await fixtures.message.update({ where: { id: outbound.id }, data: { botId: reviewer.id } });
+      else
+        await fixtures.message.update({
+          where: { id: outbound.id },
+          data: {
+            blocks: [
+              {
+                kind: "bot_message_sent",
+                toBotId: reviewer.id,
+                toBotName: reviewer.name,
+                text: "An unrelated request.",
+                intent: "request",
+              },
+            ],
+          },
+        });
+      await fixtures.run.update({ where: { id: execution.id }, data: { status: "running" } });
+      const sent = await within(() =>
+        messageBot(deps(), execution, specialist, {
+          bot_id: chief.id,
+          message: "Result.",
+          intent: "result",
+        }),
+      );
+      expect(sent).toMatchObject({ ok: false, returnUnavailable: true });
+      expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+    },
+  );
+
+  it("rechecks the saved group request after a concurrent clear wins the thread lock", async () => {
+    const { group, thread, execution, outbound } = await groupDelegation();
+    await fixtures.run.update({ where: { id: execution.id }, data: { status: "completed" } });
+    const located = deferred();
+    const release = deferred();
+    let held = false;
+    const returningPrisma = prisma.$extends({
+      query: {
+        message: {
+          async findFirst({ args, query }) {
+            const result = await query(args);
+            if (!held && args.where?.id === outbound.id && args.select?.thread) {
+              held = true;
+              located.resolve();
+              await release.promise;
+            }
+            return result;
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const returning = within(() =>
+      returnBotMessageOutcome(
+        { ...deps(), prisma: returningPrisma },
+        execution,
+        specialist,
+        "Late.",
+      ),
+    );
+    try {
+      await located.promise;
+      await within(() =>
+        clearThread(prisma, {
+          spaceId,
+          threadId: thread.id,
+          botId: chief.id,
+          groupId: group.id,
+        }),
+      );
+    } finally {
+      release.resolve();
+    }
+    await expect(returning).resolves.toBe(true);
+    expect(await fixtures.message.count({ where: { threadId: thread.id } })).toBe(0);
+    expect(await fixtures.message.count({ where: { threadId: chief.threadId } })).toBe(0);
+    expect(
+      await fixtures.message.count({
+        where: { clientNonce: `bot-message:auto-outcome:${execution.id}` },
+      }),
+    ).toBe(0);
+  });
 
   it("starts a managed helper with a ticket and returns its receipt through the parent event", async () => {
     const helper = {

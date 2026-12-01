@@ -247,7 +247,7 @@ export const messagingTools: ToolHandlers = {
         instructions: redactSecrets(String(args.instructions ?? "").trim(), ctx.secrets),
         modelProvider: String(args.model_provider ?? "").trim(),
         modelId: String(args.model_id ?? "").trim(),
-        managedWork: args.managed_work === true || Boolean(ctx.run.ticketId),
+        managedWork: args.managed_work === true,
         executionId: call.executionId,
         effectKey: call.effectKey,
       }),
@@ -333,7 +333,6 @@ export const messagingTools: ToolHandlers = {
         deliveryKey: effectKey,
         managedWork:
           args.managed_work === true ||
-          Boolean(run.ticketId) ||
           args.ticket_id !== undefined ||
           args.new_task === true ||
           Boolean(dependencies.data?.length),

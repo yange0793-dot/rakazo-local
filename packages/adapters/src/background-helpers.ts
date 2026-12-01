@@ -121,11 +121,6 @@ export async function startBackgroundHelper(
     modelPinned: true,
   };
   const clientNonce = `background-helper:${input.effectKey}`;
-  const managedWork =
-    managedWorkEnabled(deps) &&
-    ctx.source.ownerAuthoredRun &&
-    thread.botId === bot.id &&
-    input.managedWork !== false;
   const card: HelperBlock = {
     kind: "subagent",
     agentId: input.executionId,
@@ -171,9 +166,21 @@ export async function startBackgroundHelper(
         }),
       ]);
       if (working >= MAX_PARALLEL_SUBAGENTS) return { full: true as const, waiting };
-      // Only this turn's live worker may start one, but the card is not part of the turn: a turn
-      // ending settles its own helper cards as stopped, while this helper keeps working.
-      await assertRunCanWriteHistory(tx, runId, { lease: runLeaseFor(deps, runId) });
+      const source = await tx.run.findFirst({
+        where: {
+          id: run.id,
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          userId: run.userId,
+        },
+        select: { ticketId: true },
+      });
+      if (!source) throw new ManagedWorkError("Source execution is no longer active.");
+      const managedWork =
+        managedWorkEnabled(deps) &&
+        (Boolean(source.ticketId) ||
+          (ctx.source.ownerAuthoredRun && thread.botId === bot.id && input.managedWork !== false));
       const assignment = managedWork
         ? await prepareManagedWorkInTransaction(tx, {
             run: {
@@ -191,6 +198,9 @@ export async function startBackgroundHelper(
         : undefined;
       if (assignment && !assignment.admission.admitted)
         throw new ManagedWorkError("Managed work prerequisites are not accepted.");
+      // Check the worker lease after ticket locks, in the same order as stopping work.
+      // The card is not part of the turn: this helper keeps working when its caller ends.
+      await assertRunCanWriteHistory(tx, runId, { lease: runLeaseFor(deps, runId) });
       const message = await createThreadMessageInTransaction(tx, {
         threadId: thread.id,
         role: "bot",

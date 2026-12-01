@@ -77,7 +77,7 @@ function context(servoComputerId: string, ticketId?: string) {
 describe("sending files to another bot", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("keeps one-off bot requests unmanaged unless formal tracking is requested", async () => {
+  it("passes explicit tracking intent and leaves ticket inheritance to the transaction", async () => {
     const { ctx } = context("computer-team");
     await messagingTools.message_bot!(ctx, callWith("message_bot", {}));
     expect(mocks.messageBot).toHaveBeenCalledWith(
@@ -103,7 +103,7 @@ describe("sending files to another bot", () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ managedWork: true }),
+      expect.objectContaining({ managedWork: false }),
     );
   });
 
@@ -122,7 +122,7 @@ describe("sending files to another bot", () => {
     );
   });
 
-  it("keeps ordinary helper work out of managed tickets unless tracking is requested", async () => {
+  it("leaves helper ticket inheritance to the transaction", async () => {
     const { ctx } = context("computer-team");
     await messagingTools.run_subagent!(
       ctx,
@@ -141,7 +141,7 @@ describe("sending files to another bot", () => {
     );
     expect(mocks.startBackgroundHelper).toHaveBeenCalledWith(
       ticketed,
-      expect.objectContaining({ managedWork: true }),
+      expect.objectContaining({ managedWork: false }),
     );
 
     mocks.startBackgroundHelper.mockClear();

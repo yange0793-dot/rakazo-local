@@ -49,7 +49,12 @@ const START = {
 };
 
 function harness(
-  overrides: { trigger?: string; threadBotId?: string | null; managed?: boolean } = {},
+  overrides: {
+    trigger?: string;
+    threadBotId?: string | null;
+    managed?: boolean;
+    ticketId?: string;
+  } = {},
 ) {
   const createRun = vi.fn(async (_args: unknown) => ({ id: "helper-run" }));
   const tx = {
@@ -57,7 +62,9 @@ function harness(
     thread: { create: vi.fn(async () => ({ id: "helper-thread" })) },
     task: { create: vi.fn(async (_args: unknown) => ({ id: "helper-task" })) },
     run: {
-      findFirst: vi.fn(async () => null),
+      findFirst: vi.fn(async (args: { where: { id?: string } }) =>
+        args.where.id ? { ticketId: overrides.ticketId ?? null } : null,
+      ),
       count: vi.fn(async (_args?: { where?: { status?: unknown } }) => 0),
       create: createRun,
     },
@@ -75,7 +82,15 @@ function harness(
       billingEnabled: false,
       ticketBoardEnabled: overrides.managed === true,
     },
-    run: { id: "run-1", spaceId: "space", userId: "user", trigger: overrides.trigger ?? "user" },
+    run: {
+      id: "run-1",
+      spaceId: "space",
+      userId: "user",
+      botId: "bot",
+      threadId: "chat",
+      ticketId: null,
+      trigger: overrides.trigger ?? "user",
+    },
     model: { provider: "openai-compatible", id: "route/model", thinkingLevel: "high" },
     runId: "run-1",
     bot: { id: "bot" },
@@ -157,6 +172,28 @@ describe("starting a background helper", () => {
     };
     expect(task.data.prompt).toContain("managed ticket managed-ticket");
     expect(task.data.prompt).toContain("ticket_update");
+  });
+
+  it.each(["bot", null])(
+    "inherits the current database ticket with a stale run context (thread bot: %s)",
+    async (threadBotId) => {
+      const h = harness({ managed: true, ticketId: "parent-ticket", threadBotId });
+      expect(h.ctx.run.ticketId).toBeNull();
+      await expect(
+        startBackgroundHelper(h.ctx, { ...START, managedWork: false }),
+      ).resolves.toMatchObject({ ok: true, ticketId: "managed-ticket" });
+      expect(h.createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ ticketId: "managed-ticket" }),
+        }),
+      );
+    },
+  );
+
+  it("does not require source metadata when managed work is disabled", async () => {
+    const h = harness();
+    Reflect.deleteProperty(h.ctx, "source");
+    await expect(startBackgroundHelper(h.ctx, START)).resolves.toMatchObject({ ok: true });
   });
 
   it("keeps its card running when the turn that started it ends", async () => {
