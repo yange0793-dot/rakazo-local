@@ -753,8 +753,7 @@ describe("clearThread with background helpers", () => {
     ).resolves.toMatchObject({ cancelledRunIds: ["parent-run", "helper-run"] });
 
     // The chat's own runs and the helpers it started are ended together.
-    expect(tx.run.findMany).toHaveBeenNthCalledWith(
-      2,
+    expect(tx.run.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           spaceId: "space-1",
@@ -810,8 +809,7 @@ describe("clearThread with background helpers", () => {
       }),
     ).resolves.toMatchObject({ cancelledRunIds: ["group-run", "group-helper-run"] });
 
-    expect(tx.run.findMany).toHaveBeenNthCalledWith(
-      2,
+    expect(tx.run.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           OR: [

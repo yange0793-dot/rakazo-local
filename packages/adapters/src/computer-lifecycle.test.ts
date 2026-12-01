@@ -2582,9 +2582,16 @@ describe("computer execution leases", () => {
     };
     const create = vi.fn().mockRejectedValue(Object.assign(new Error("unique"), { code: "P2002" }));
     const client = {
-      $queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
-        sql.join(" ").includes("SELECT id FROM runs") ? [{ id: "run-2" }] : [],
-      ),
+      $executeRaw: vi.fn(async () => 0),
+      $queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
+        const query = sql.join(" ");
+        if (
+          query.includes("WITH RECURSIVE delegated_runs") ||
+          query.includes("ORDER BY id FOR UPDATE")
+        )
+          return [{ id: "run-1" }];
+        return query.includes("SELECT id FROM runs") ? [{ id: "run-2" }] : [];
+      }),
       threadRead: {
         deleteMany: vi.fn(async () => ({ count: 0 })),
         updateMany: vi.fn(async () => ({ count: 0 })),
