@@ -420,7 +420,7 @@ export function userTurnInstructions(parts: {
       parts.disabledBuiltinTools,
       "run_subagent",
       parts.backgroundHelpersAllowed
-        ? "run_subagent is a helper, not a bot: no thread, no list entry. Give it real work that can run while the user talks to you; it reads and writes files, runs commands, uses the page browser, and uses the computer when the task needs it — work that shares the computer waits its turn — but it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. A tool it needs the owner to approve shows its card in this chat. It always works in the background: end your turn after starting it and do not wait or poll — its result comes back to you later as a new message to pass on. Ordinary helpers do not need a work ticket; set managed_work true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. Do memory, skill or routine changes yourself when that result arrives."
+        ? "run_subagent is a background helper on this bot's computer for file, command, and page work. It cannot ask the user, buy things, use saved logins or cards, or change memory, skills, or routines. End your turn after starting it; use the result when it arrives. Set managed_work true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. Use spawn_bot to create a bot."
         : "run_subagent is a helper, not a bot. It has no thread and does not show in the list. It cannot start from this chat; do the work yourself here.",
     ),
     parts.botDirectory,

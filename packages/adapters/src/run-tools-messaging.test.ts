@@ -141,7 +141,7 @@ describe("sending files to another bot", () => {
     );
     expect(mocks.startBackgroundHelper).toHaveBeenCalledWith(
       ticketed,
-      expect.objectContaining({ managedWork: false }),
+      expect.objectContaining({ managedWork: true }),
     );
 
     mocks.startBackgroundHelper.mockClear();
