@@ -17,6 +17,15 @@ import {
 import { SCRATCHPAD_NOTES_MAX_LENGTH, SCRATCHPAD_TITLE_MAX_LENGTH } from "./scratchpad-tools.js";
 
 describe("jsonSchemaParameters", () => {
+  it("exposes managed-work as an opt-in for bot requests and helpers", () => {
+    for (const name of ["message_bot", "run_subagent"] as const) {
+      const tool = builtinAgentTools.find((entry) => entry.name === name)!;
+      const schema = JSON.parse(JSON.stringify(parametersFor(tool)));
+      expect(schema.properties.managed_work).toMatchObject({ type: "boolean" });
+      expect(schema.required ?? []).not.toContain("managed_work");
+    }
+  });
+
   it("uses a connected delete_bot schema instead of local archival parameters", () => {
     const schema = JSON.parse(
       JSON.stringify(

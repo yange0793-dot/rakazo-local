@@ -92,6 +92,7 @@ function builtinParameters(tool: ConnectorTool) {
       instructions: Type.Optional(Type.String()),
       model_provider: Type.Optional(Type.String()),
       model_id: Type.Optional(Type.String()),
+      managed_work: Type.Optional(Type.Boolean()),
       background: Type.Optional(Type.Boolean()),
     });
   }

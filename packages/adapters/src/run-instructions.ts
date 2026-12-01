@@ -271,7 +271,14 @@ function spawnBotClause(disabled?: ReadonlySet<string>): string | undefined {
 function factualDelegationClause(disabled?: ReadonlySet<string>): string | undefined {
   if (!builtinOffered(disabled, "message_bot") && !builtinOffered(disabled, "handoff_to_bot"))
     return undefined;
-  return "When delegating factual work, preserve the user's exact question and subject; never add an unverified identity, team or affiliation as a premise. If one of those facts determines the lookup, make it something to verify, not an assumption in the request.";
+  return [
+    "When delegating factual work, preserve the user's exact question and subject; never add an unverified identity, team or affiliation as a premise. If one of those facts determines the lookup, make it something to verify, not an assumption in the request.",
+    builtinOffered(disabled, "message_bot")
+      ? "A one-off request to another bot does not need a work ticket. Set managed_work true only when the work needs formal tracking, dependencies, a durable receipt, or cross-turn continuation."
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** The fleet rules, naming only the tools the run was offered; none without a write tool. */
@@ -395,6 +402,7 @@ export function userTurnInstructions(parts: {
     parts.agentEnvironmentInstruction,
     "A bot and a subagent are different. Never use both for the same request.",
     "For a straightforward factual question, answer in the current turn and do not create a work ticket or delegate unless separate expertise or execution is genuinely needed.",
+    "For one concrete deliverable you can produce with your own tools, finish it in this run and return the requested artifact in the original chat. Do not add a bot, helper, work ticket, saved Page, or independent reviewer unless the user asked for that step or it is genuinely required to produce the requested result. A check you can perform in this run is not a reason to start a separate review task.",
     "When the user explicitly asks you to do the current work yourself in Rakazo, use your own tools. Do not pass it to another bot, helper, or external assistant (including through a web chat). This does not forbid using ordinary websites as sources. Follow any later explicit change from the user.",
     factualDelegationClause(parts.disabledBuiltinTools),
     offeredBuiltinClause(
@@ -412,7 +420,7 @@ export function userTurnInstructions(parts: {
       parts.disabledBuiltinTools,
       "run_subagent",
       parts.backgroundHelpersAllowed
-        ? "run_subagent is a helper, not a bot: no thread, no list entry. Give it real work that can run while the user talks to you; it reads and writes files, runs commands, uses the page browser, and uses the computer when the task needs it — work that shares the computer waits its turn — but it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. A tool it needs the owner to approve shows its card in this chat. It always works in the background: end your turn after starting it and do not wait or poll — its result comes back to you later as a new message to pass on. Do memory, skill or routine changes yourself when that result arrives."
+        ? "run_subagent is a helper, not a bot: no thread, no list entry. Give it real work that can run while the user talks to you; it reads and writes files, runs commands, uses the page browser, and uses the computer when the task needs it — work that shares the computer waits its turn — but it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. A tool it needs the owner to approve shows its card in this chat. It always works in the background: end your turn after starting it and do not wait or poll — its result comes back to you later as a new message to pass on. Ordinary helpers do not need a work ticket; set managed_work true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. Do memory, skill or routine changes yourself when that result arrives."
         : "run_subagent is a helper, not a bot. It has no thread and does not show in the list. It cannot start from this chat; do the work yourself here.",
     ),
     parts.botDirectory,

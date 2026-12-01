@@ -70,6 +70,7 @@ export async function startBackgroundHelper(
     instructions: string;
     modelProvider: string;
     modelId: string;
+    managedWork?: boolean;
     executionId: string;
     effectKey: string;
   },
@@ -121,7 +122,10 @@ export async function startBackgroundHelper(
   };
   const clientNonce = `background-helper:${input.effectKey}`;
   const managedWork =
-    managedWorkEnabled(deps) && ctx.source.ownerAuthoredRun && thread.botId === bot.id;
+    managedWorkEnabled(deps) &&
+    ctx.source.ownerAuthoredRun &&
+    thread.botId === bot.id &&
+    input.managedWork !== false;
   const card: HelperBlock = {
     kind: "subagent",
     agentId: input.executionId,

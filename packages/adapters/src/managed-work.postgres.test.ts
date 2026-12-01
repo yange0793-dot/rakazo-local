@@ -180,6 +180,7 @@ describePostgres("managed work coordination (PostgreSQL)", () => {
         bot_id: target.id,
         message: `Produce ${key}.`,
         deliveryKey: `${run.id}:${key}`,
+        managedWork: true,
         dependencies,
       }),
     );
@@ -329,6 +330,7 @@ describePostgres("managed work coordination (PostgreSQL)", () => {
         instructions: "",
         modelProvider: "",
         modelId: "",
+        managedWork: true,
         executionId: "helper-call",
         effectKey: "helper-managed-receipt",
       }),
@@ -422,7 +424,34 @@ describePostgres("managed work coordination (PostgreSQL)", () => {
     ).not.toBeNull();
   });
 
-  it("defaults requests to one parent/child relationship and one bot_message execution", async () => {
+  it("keeps a one-off bot request outside the managed ticket flow", async () => {
+    const sent = await within(() =>
+      messageBot(deps(), run, chief, {
+        bot_id: specialist.id,
+        message: "Create one SVG file.",
+        deliveryKey: `${run.id}:one-off-svg`,
+        managedWork: false,
+      }),
+    );
+    expect(sent).toMatchObject({ ok: true, managed: false, status: "delivered" });
+    expect(
+      await within(() =>
+        messageBot(deps(), run, chief, {
+          bot_id: specialist.id,
+          message: "Create one SVG file.",
+          deliveryKey: `${run.id}:one-off-svg`,
+          managedWork: false,
+        }),
+      ),
+    ).toMatchObject({ ok: true, status: "duplicate", managed: false, replayed: true });
+    expect(await fixtures.ticket.count({ where: { spaceId } })).toBe(0);
+    const execution = await fixtures.run.findFirstOrThrow({
+      where: { spaceId, botId: specialist.id },
+    });
+    expect(execution.ticketId).toBeNull();
+  });
+
+  it("creates parent/child tracking when a request opts into managed work", async () => {
     const result = await dispatch();
     expect(result).toMatchObject({ ok: true, managed: true, status: "delivered" });
     const parent = await work();

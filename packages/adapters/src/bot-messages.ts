@@ -93,6 +93,8 @@ export async function messageBot(
     message: string;
     intent?: BotMessageIntent;
     deliveryKey?: string;
+    /** False for a one-off bot request; true/undefined preserves formal managed work. */
+    managedWork?: boolean;
     ticket_id?: string;
     new_task?: boolean;
     dependencies?: ManagedWorkDependency[];
@@ -117,6 +119,14 @@ export async function messageBot(
     return {
       ok: false as const,
       error: "new_task requires a request without ticket_id",
+    };
+  if (
+    input.managedWork === false &&
+    (input.ticket_id !== undefined || input.new_task || input.dependencies?.length)
+  )
+    return {
+      ok: false as const,
+      error: "ticket_id, new_task, and dependencies require managed_work",
     };
   const supplemental = intent === "fyi" || intent === "status";
   const managedIntent = intent === "request" || supplemental;
@@ -416,7 +426,9 @@ export async function messageBot(
             ? sourceContext.returnToMessageId
             : undefined);
         const managed =
-          enableManaged && (intent === "request" || supplementalTicketId)
+          enableManaged &&
+          input.managedWork !== false &&
+          (intent === "request" || supplementalTicketId)
             ? await prepareManagedWorkInTransaction(tx, {
                 run,
                 ownerBotId: target.id,

@@ -89,6 +89,15 @@ function harness(
 }
 
 describe("starting a background helper", () => {
+  it("does not create a managed ticket for an ordinary helper", async () => {
+    mocks.prepareManagedWork.mockClear();
+    const h = harness({ managed: true });
+    await expect(
+      startBackgroundHelper(h.ctx, { ...START, managedWork: false }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(mocks.prepareManagedWork).not.toHaveBeenCalled();
+  });
+
   it("starts one from the owner's own chat and queues its run", async () => {
     const h = harness();
     await expect(startBackgroundHelper(h.ctx, START)).resolves.toMatchObject({ ok: true });

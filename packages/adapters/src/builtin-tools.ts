@@ -1772,7 +1772,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "run_subagent",
     description:
-      "A helper, not a bot: no thread, no list entry, and it works on this bot's computer, including the page browser. It reads and writes files and runs commands; a tool needing the owner's approval shows its card in this chat, and it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. It works in the background and its result arrives later as a new message, so end your turn instead of waiting. Never call it to create a bot — that is spawn_bot alone.",
+      "A helper, not a bot: no thread, no list entry, and it works on this bot's computer, including the page browser. It reads and writes files and runs commands; a tool needing the owner's approval shows its card in this chat, and it cannot ask the user, buy anything, type saved logins or cards, or change memory, skills or routines. It works in the background and its result arrives later as a new message, so end your turn instead of waiting. Leave managed_work unset for ordinary helper work; set it true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. Never call it to create a bot — that is spawn_bot alone.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1794,6 +1794,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           description:
             "Exact connected model ID, including any slash prefixes. Treat it as opaque; never split it into a provider and model. Omit together with model_provider to use the current model.",
+        },
+        managed_work: {
+          type: "boolean",
+          description:
+            "Set true only when the helper needs formal ticket tracking, dependencies, a durable receipt, or cross-turn continuation. Omit for ordinary one-off helper work.",
         },
       },
       required: ["name", "task"],
@@ -2047,7 +2052,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "message_bot",
     description:
-      'Send a useful update, question, or result to another of the user\'s bots. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send anything and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.',
+      'Send a useful update, question, or result to another of the user\'s bots. A one-off request does not create a work ticket by default. Set managed_work true only when formal tracking, dependencies, a durable receipt, or cross-turn continuation is needed. You must call this tool to actually deliver it — writing the message in your own reply text (e.g. "[to Comms] ...") does not send it and the recipient never sees it. Delivery is async and does not end your turn. Continue independent work; do not poll or send ack-only messages. Later updates only if they add something new.',
     inputSchema: {
       type: "object",
       properties: {
@@ -2071,6 +2076,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           enum: ["request", "result", "question", "status", "fyi"],
           description: "What the recipient should do with this message. Defaults to request.",
+        },
+        managed_work: {
+          type: "boolean",
+          description:
+            "Set true only for formal multi-step work that needs ticket tracking, dependencies, a durable receipt, or cross-turn continuation. Omit for one-off requests, questions, updates, and results.",
         },
         reply_to_message_id: {
           type: "string",
