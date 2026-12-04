@@ -345,8 +345,8 @@ export function threadsRoutes(ctx: RouterContext) {
           };
           const archive = new MemoryArchiveStore(deps.prisma);
           let observed: { generation: number; nextMessageSeq: number };
-          await stopThreadRuns(deps, context.actor, target);
           if (deps.archiveConversationMemory) {
+            await stopThreadRuns(deps, context.actor, target);
             observed = await archive.prepareClear(archiveInput, archiveContext);
             try {
               await deps.archiveConversationMemory(archiveInput, archiveContext, { force: true });

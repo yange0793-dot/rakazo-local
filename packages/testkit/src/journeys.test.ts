@@ -2278,6 +2278,19 @@ describeJourneys("required product journeys", () => {
     const { scope, bot } = await newChief("Background Clear");
     await startHelper(scope, bot.id, "summarize the venue notes");
     const done = await waitForHelper(bot.id, "completed");
+    // Completion precedes the parent's returned answer. This case clears after that answer.
+    await waitForDatabase(async () =>
+      Boolean(
+        await prisma.run.findFirst({
+          where: {
+            botId: bot.id,
+            clientNonce: `helper-result:${done.id}`,
+            status: "completed",
+          },
+          select: { id: true },
+        }),
+      ),
+    );
     const written = () =>
       Promise.all([
         prisma.message.count({ where: { threadId: done.threadId } }),
