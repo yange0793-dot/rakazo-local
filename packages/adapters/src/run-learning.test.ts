@@ -252,7 +252,7 @@ describe("collectRunSignals", () => {
 });
 
 describe("finishRunLearning", () => {
-  it("settles lesson exposure and queues one full task extraction without a duplicate reflection", async () => {
+  it("settles lesson exposure and retains the claimed-correction reflection alongside extraction", async () => {
     const { ctx, enqueue } = fixture();
     await finishRunLearning(ctx, {
       outcome: "completed",
@@ -265,12 +265,16 @@ describe("finishRunLearning", () => {
       runId: "run-1",
       outcome: "completed",
     });
-    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+    expect(enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "memory.learn",
         payload: { runId: "run-1" },
       }),
     );
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "harness.reflect", payload: { runId: "run-1", auto: true } }),
+    );
+    expect(enqueue).toHaveBeenCalledTimes(2);
   });
 
   it("settles a failure as failed and a denied run as denied", async () => {

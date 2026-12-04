@@ -19,6 +19,7 @@ import {
   effectiveMemoryScope,
   readReflectionSource,
   recordUsage,
+  runAsSystem,
   SemanticFactStore,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -214,6 +215,17 @@ async function queueConsolidation(deps: MemoryLearningDeps, botId: string) {
   });
 }
 
+async function ownerIsWorking(deps: MemoryLearningDeps, userId: string): Promise<boolean> {
+  return runAsSystem("yield background memory to the connection owner's active work", async () =>
+    Boolean(
+      await deps.prisma.run.findFirst({
+        where: { userId, status: { in: ["queued", "leased", "running"] } },
+        select: { id: true },
+      }),
+    ),
+  );
+}
+
 /** The host supplies persisted evidence; the model supplies only attributed candidate knowledge. */
 export async function learnRunMemory(
   deps: MemoryLearningDeps,
@@ -239,6 +251,16 @@ export async function learnRunMemory(
     return;
   const configured = await deps.memoryProviders.resolve(run.spaceId);
   if (configured?.provider.describe().capabilities.managedFacts !== true) return;
+  if (!options.drain && (await ownerIsWorking(deps, run.userId))) {
+    await deps.jobs.enqueue({
+      name: "memory.learn",
+      payload: { runId },
+      replaceKey: `memory.learn:${runId}`,
+      availableAt: new Date(Date.now() + 60_000),
+      maxAttempts: 2,
+    });
+    return;
+  }
   const source = await readReflectionSource(deps.prisma, run);
   if (!source) return;
   const ctx: AdapterContext = {
@@ -508,6 +530,16 @@ export async function consolidateMemory(deps: MemoryLearningDeps, botId: string)
   if (!bot || bot.archivedAt) return;
   const configured = await deps.memoryProviders.resolve(bot.spaceId);
   if (configured?.provider.describe().capabilities.managedFacts !== true) return;
+  if (await ownerIsWorking(deps, bot.userId)) {
+    await deps.jobs.enqueue({
+      name: "memory.consolidate",
+      payload: { botId },
+      replaceKey: `memory.consolidate:${botId}`,
+      availableAt: new Date(Date.now() + 60_000),
+      maxAttempts: 2,
+    });
+    return;
+  }
   const ctx: AdapterContext = {
     operationId: `memory.consolidate:${botId}`,
     traceId: `memory:${botId}`,

@@ -104,6 +104,39 @@ describe("databaseCapacityBackoffMs", () => {
 });
 
 describe("GraphileJobPublisher.enqueue", () => {
+  it("serializes background memory per model connection while leaving interactive dispatch free", async () => {
+    const addJob = vi.fn(async (..._args: unknown[]) => undefined);
+    vi.mocked(makeWorkerUtils).mockResolvedValue({ addJob, release: vi.fn() } as never);
+    const prisma = {
+      run: {
+        findUnique: vi.fn(async () => ({ trigger: "user", botId: "bot-a", userId: "owner" })),
+      },
+      bot: {
+        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => ({
+          userId: "owner",
+          modelProvider: "test",
+          modelCredentialId: where.id === "bot-c" ? "connection-2" : "connection-1",
+        })),
+      },
+    } as unknown as PrismaClient;
+    const publisher = new GraphileJobPublisher({} as Pool, prisma);
+    try {
+      await publisher.enqueue({ name: "memory.learn", payload: { runId: "run-a" } });
+      await publisher.enqueue({ name: "memory.consolidate", payload: { botId: "bot-b" } });
+      await publisher.enqueue({ name: "memory.consolidate", payload: { botId: "bot-c" } });
+      await publisher.enqueue({ name: "run.continue", payload: { runId: "run-new" } });
+      const queues = addJob.mock.calls.map((call) => (call[2] as { queueName?: string }).queueName);
+      expect(queues).toEqual([
+        "memory-model:owner:connection-1",
+        "memory-model:owner:connection-1",
+        "memory-model:owner:connection-2",
+        undefined,
+      ]);
+    } finally {
+      await publisher.close();
+    }
+  });
+
   it.each([
     ["user", "run.interactive"],
     ["follow_up", "run.interactive"],

@@ -91,6 +91,11 @@ Processing checkpoints keep long tasks resumable. Clearing an eligible private c
 drains its pending fact and task-experience extraction before removing messages; an extraction
 failure leaves the messages in place.
 
+With the durable job backend, background extraction, consolidation and reflection share a queue
+per owner and configured model connection. Foreground turns do not enter that queue. Task-memory
+work defers while its owner has an active task, and signal-triggered correction reflection remains
+available alongside the task notebooks.
+
 The local index supplies up to 50 candidates before the database filters obsolete revisions and
 history generations. A stale first match therefore does not consume the entire requested result
 slot when a valid match is later in that candidate set. This is a bounded search, not pagination

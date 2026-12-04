@@ -24,11 +24,15 @@ const source: MemorySourceFact = {
 const location = { scope: "bot" as const, botId: "bot-a", path: "MEMORY.md" };
 
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([key, value]) =>
-    key === "OR"
-      ? (value as Record<string, unknown>[]).some((part) => matches(row, part))
-      : row[key] === value,
-  );
+  return Object.entries(where).every(([key, value]) => {
+    if (key === "OR")
+      return (value as Record<string, unknown>[]).some((part) => matches(row, part));
+    if (key === "path" && value && typeof value === "object") {
+      const filter = value as { not: { startsWith: string } };
+      return !String(row.path).startsWith(filter.not.startsWith);
+    }
+    return row[key] === value;
+  });
 }
 
 function fixture(content = "Handwritten.\nDerived fact.\n", tracked = true) {

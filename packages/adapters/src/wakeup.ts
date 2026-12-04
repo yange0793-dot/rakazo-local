@@ -19,7 +19,7 @@ import { RunExecutionHost } from "./run-execution.js";
 // Adapter-local task name: the shared job contract remains run.continue. Older
 // publishers can keep publishing it while a new worker drains the legacy queue.
 const INTERACTIVE_RUN_TASK = "run.interactive";
-type RunLookup = Pick<PrismaClient, "run">;
+type RunLookup = Pick<PrismaClient, "run"> & Partial<Pick<PrismaClient, "bot">>;
 type Workload = "interactive" | "background" | "maintenance";
 
 async function isInteractiveRun(prisma: RunLookup, runId: string): Promise<boolean> {
@@ -65,11 +65,13 @@ export class GraphileJobPublisher implements JobPublisher {
       (await isInteractiveRun(this.prisma, job.payload.runId))
         ? INTERACTIVE_RUN_TASK
         : job.name;
+    const queueName = await this.memoryQueue(job);
     await utils.addJob(task, wrapJobPayload(job.payload), {
       runAt: job.availableAt,
       jobKey: job.replaceKey,
       maxAttempts: job.maxAttempts,
       ...(jobKeyMode ? { jobKeyMode } : {}),
+      ...(queueName ? { queueName } : {}),
     });
     if (
       task === INTERACTIVE_RUN_TASK &&
@@ -93,6 +95,31 @@ export class GraphileJobPublisher implements JobPublisher {
         ),
       );
     }
+  }
+
+  /** Memory work shares its connection's capacity; interactive runs never enter this queue. */
+  private async memoryQueue(job: BackgroundJob): Promise<string | undefined> {
+    if (!this.prisma?.bot) return undefined;
+    let botId: string;
+    let userId: string | undefined;
+    if (job.name === "memory.learn" || job.name === "harness.reflect") {
+      const run = await this.prisma.run.findUnique({
+        where: { id: job.payload.runId },
+        select: { botId: true, userId: true },
+      });
+      if (!run) return undefined;
+      botId = run.botId;
+      userId = run.userId;
+    } else if (job.name === "memory.consolidate" || job.name === "memory.extract") {
+      botId = job.payload.botId;
+      if (job.name === "memory.extract") userId = job.payload.userId;
+    } else return undefined;
+    const bot = await this.prisma.bot.findUnique({
+      where: { id: botId },
+      select: { userId: true, modelCredentialId: true, modelProvider: true },
+    });
+    if (!bot) return undefined;
+    return `memory-model:${userId ?? bot.userId}:${bot.modelCredentialId ?? bot.modelProvider ?? "default"}`;
   }
 
   async cancel(key: string): Promise<void> {

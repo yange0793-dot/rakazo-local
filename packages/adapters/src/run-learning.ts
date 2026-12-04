@@ -138,7 +138,6 @@ export async function finishRunLearning(ctx: RunContext, signals: RunSignals): P
       availableAt: new Date((deps.now?.() ?? new Date()).getTime() + 60_000),
       maxAttempts: 2,
     });
-    return;
   }
   // One reflection per run: the replace key absorbs a repeat of the same run.
   if (signals.signals.length === 0) return;

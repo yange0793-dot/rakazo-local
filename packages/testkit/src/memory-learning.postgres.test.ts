@@ -365,4 +365,25 @@ describe.skipIf(!database)("task memory and notebook lifecycle (PostgreSQL)", ()
       ).toHaveLength(2);
     });
   });
+
+  it("defers background model work while its owner has an active task", async () => {
+    const f = await fixture("isolated");
+    const active = await fixture("isolated");
+    await runAsTenant(actor, async () => {
+      await db.prisma.run.update({ where: { id: active.run.id }, data: { status: "running" } });
+      try {
+        await learnRunMemory(f.deps, f.run.id);
+        await consolidateMemory(f.deps, f.bot.id);
+        expect(f.calls).toEqual([]);
+        expect(f.deps.jobs.enqueue).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "memory.learn", availableAt: expect.any(Date) }),
+        );
+        expect(f.deps.jobs.enqueue).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "memory.consolidate", availableAt: expect.any(Date) }),
+        );
+      } finally {
+        await db.prisma.run.update({ where: { id: active.run.id }, data: { status: "completed" } });
+      }
+    });
+  });
 });

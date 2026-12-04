@@ -314,6 +314,21 @@ function fixture(
       ),
     },
     semanticFactSource: {
+      upsert: vi.fn(
+        async ({
+          where,
+          create,
+          update,
+        }: {
+          where: { namespace_sourceKey: { namespace: string; sourceKey: string } };
+          create: { namespace: string; sourceKey: string; factId: string };
+          update: { factId: string };
+        }) => {
+          const key = `${where.namespace_sourceKey.namespace}:${where.namespace_sourceKey.sourceKey}`;
+          bindings.set(key, bindings.has(key) ? update.factId : create.factId);
+          return create;
+        },
+      ),
       findUnique: vi.fn(
         async ({
           where,
@@ -1268,34 +1283,37 @@ describe("automatic memory archive", () => {
 describe("automatic memory clear preparation", () => {
   const target = { threadId: "thread-a", botId: "bot-a", userId: "user-a" };
 
-  it.each(["isolated", "shared"])("extends an activated %s cursor despite scope changes", async (scope) => {
-    const f = fixture({
-      thread: threadRow({ nextMessageSeq: 8, historyCompactionGeneration: 2 }),
-      progress: {
-        threadId: "thread-a",
-        spaceId: "space-a",
-        botId: "bot-a",
-        userId: "user-a",
-        scope,
-        generation: 2,
-        throughSeq: 5,
+  it.each(["isolated", "shared"])(
+    "extends an activated %s cursor despite scope changes",
+    async (scope) => {
+      const f = fixture({
+        thread: threadRow({ nextMessageSeq: 8, historyCompactionGeneration: 2 }),
+        progress: {
+          threadId: "thread-a",
+          spaceId: "space-a",
+          botId: "bot-a",
+          userId: "user-a",
+          scope,
+          generation: 2,
+          throughSeq: 5,
+          processedUpToSeq: 3,
+          pending: true,
+          availableAt: now,
+        },
+      });
+
+      expect(await f.store.prepareClear(target, ctx)).toEqual({ generation: 2, nextMessageSeq: 8 });
+      expect(f.progress()).toMatchObject({
+        throughSeq: 7,
         processedUpToSeq: 3,
         pending: true,
-        availableAt: now,
-      },
-    });
-
-    expect(await f.store.prepareClear(target, ctx)).toEqual({ generation: 2, nextMessageSeq: 8 });
-    expect(f.progress()).toMatchObject({
-      throughSeq: 7,
-      processedUpToSeq: 3,
-      pending: true,
-      generation: 2,
-      scope: "isolated",
-    });
-    expect(f.db.message.findMany).not.toHaveBeenCalled();
-    expect(f.db.run.findMany).not.toHaveBeenCalled();
-  });
+        generation: 2,
+        scope: "isolated",
+      });
+      expect(f.db.message.findMany).not.toHaveBeenCalled();
+      expect(f.db.run.findMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("reseeds a stale generation just before the latest persisted direct source", async () => {
     const f = fixture({
