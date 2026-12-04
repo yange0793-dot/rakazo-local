@@ -180,5 +180,11 @@ describe("task experience input and evidence", () => {
           evidence.map((item) => ({ ...item, kind })),
         ),
       ).toThrow("completed tool result");
+    expect(
+      parseExperience(
+        JSON.stringify({ experiences: [{ ...entry, verification: "observed" }] }),
+        evidence.map((item) => ({ ...item, kind: "tool_request" as const })),
+      ),
+    ).toEqual([]);
   });
 });

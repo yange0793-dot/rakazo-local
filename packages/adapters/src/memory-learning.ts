@@ -136,6 +136,7 @@ export function experienceSegments(evidence: Evidence[], maxBytes = EVIDENCE_BYT
 export function parseExperience(text: string, evidence: Evidence[]) {
   const parsed = EXPERIENCE_SCHEMA.parse(JSON.parse(text));
   const byId = new Map(evidence.map((item) => [item.id, item]));
+  const supported = [];
   for (const experience of parsed.experiences) {
     for (const citation of experience.evidence) {
       const source = byId.get(citation.id);
@@ -147,10 +148,10 @@ export function parseExperience(text: string, evidence: Evidence[]) {
       throw new Error("User confirmation requires user evidence.");
     if (experience.verification === "tool_verified" && !kinds.includes("tool_result"))
       throw new Error("Tool verification requires a completed tool result.");
-    if (kinds.every((kind) => ["assistant", "task", "tool_request"].includes(kind)))
-      throw new Error("An experience cannot rely only on an assertion or request.");
+    if (kinds.every((kind) => ["assistant", "task", "tool_request"].includes(kind))) continue;
+    supported.push(experience);
   }
-  return parsed.experiences;
+  return supported;
 }
 
 async function completion(
