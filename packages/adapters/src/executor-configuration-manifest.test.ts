@@ -782,21 +782,24 @@ describe("executor configuration receipts", () => {
   });
 
   it.each(["lesson", "pin"] as const)(
-    "records the actual %s references in an ordinary chat",
+    "records only exposed references in an ordinary chat with %s available",
     async (kind) => {
       const state = fixture({ ticket: false, [kind]: true });
       await state.execute();
       expect(state.run.status).toBe("completed");
       expect(state.modelFetch).toHaveBeenCalledOnce();
+      if (kind === "lesson") {
+        expect(state.receipts).toHaveLength(0);
+        expect(state.lessonUsage).not.toHaveBeenCalled();
+        expect(JSON.stringify(state.modelFetch.mock.calls)).not.toContain("Private lesson text");
+        return;
+      }
       const { manifest, bytes } = await state.read();
-      expect(manifest.shownLessons).toEqual(
-        kind === "lesson" ? [{ lessonId: "fixture-lesson", revision: 3 }] : [],
-      );
+      expect(manifest.shownLessons).toEqual([]);
       expect(manifest.pinnedTaughtSkills).toEqual(
         kind === "pin" ? [{ skillId: "fixture-skill", revisionId: "fixture-skill-revision" }] : [],
       );
       expect(new TextDecoder().decode(bytes)).not.toMatch(/Private (skill|lesson)/);
-      if (kind === "lesson") expect(state.lessonUsage).toHaveBeenCalledOnce();
     },
   );
 
@@ -805,7 +808,7 @@ describe("executor configuration receipts", () => {
       ticket: false,
       lesson: true,
       onRuntime: async (request) => {
-        expect(request.prompt).toContain("Private lesson text r3");
+        expect(request.prompt).not.toContain("Private lesson text r3");
         await request.onUsage!({
           type: "usage",
           provider: request.model.provider,
@@ -1080,7 +1083,7 @@ describe("executor configuration receipts", () => {
       await state.execute();
 
       expect(state.run.status).toBe("completed");
-      expect(state.lessonUsage).toHaveBeenCalledOnce();
+      expect(state.lessonUsage).not.toHaveBeenCalled();
       expect(io).toHaveBeenCalledOnce();
       expect(io.mock.calls[0]?.[1]).toBe(path);
       const completed = await effects();
@@ -1141,10 +1144,7 @@ describe("executor configuration receipts", () => {
     expect(state.readFile).toHaveBeenCalledOnce();
     expect(state.listFiles).not.toHaveBeenCalled();
     expect(state.modelFetch).toHaveBeenCalledOnce();
-    expect(state.lessonUsage).toHaveBeenCalledExactlyOnceWith({
-      data: [expect.objectContaining({ lessonId: "fixture-lesson", firstRevision: 3 })],
-      skipDuplicates: true,
-    });
+    expect(state.lessonUsage).not.toHaveBeenCalled();
     const checkpoint = (await loadRunTurnCheckpoint(state.prisma, state.run))!;
     expect(JSON.parse(checkpoint)).toMatchObject({
       systemPrompt: expect.stringContaining(observation),
@@ -1188,9 +1188,9 @@ describe("executor configuration receipts", () => {
     ]);
     expect(state.modelFetch).toHaveBeenCalledTimes(2);
     const wire = JSON.parse(String(state.modelFetch.mock.calls[1]?.[1]?.body));
-    expect(JSON.stringify(wire)).toContain("Private lesson text r3");
+    expect(JSON.stringify(wire)).not.toContain("Private lesson text r3");
     expect(JSON.stringify(wire)).not.toContain("Private lesson text r4");
-    expect(state.lessonUsage).toHaveBeenCalledOnce();
+    expect(state.lessonUsage).not.toHaveBeenCalled();
     expect(wire.messages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ role: "system", content: expect.stringContaining(observation) }),

@@ -696,7 +696,7 @@ describe("executor ticket receipt finalization with real Pi", () => {
   );
 
   it.each(["failed", "provider-error", "result-shaped", "recovery"] as const)(
-    "uses actual stage recall in the executor for %s",
+    "keeps managed handbook retrieval agent-driven through %s",
     async (scenario) => {
       vi.stubEnv("SELF_EVOLUTION", "true");
       const recalls: string[] = [];
@@ -746,20 +746,16 @@ describe("executor ticket receipt finalization with real Pi", () => {
       );
       await state.execute();
       const wire = JSON.stringify(state.requests.at(-1)?.messages);
-      if (scenario === "failed" || scenario === "recovery")
-        expect(wire).toContain("Check the retained upload receipt.");
-      else expect(wire).not.toContain("Check the retained upload receipt.");
+      expect(wire).not.toContain("Check the retained upload receipt.");
       if (scenario === "failed") expect(wire).toContain("synthetic-write-failure");
-      expect(recalls).toHaveLength(scenario === "result-shaped" ? 0 : 1);
+      expect(recalls).toHaveLength(0);
       expect(state.finalizeRun).toHaveBeenCalledWith(
         expect.objectContaining({ outcome: "completed" }),
       );
       expect(state.requests).toHaveLength(scenario === "recovery" ? 1 : 2);
-      // This fixture has no LessonUsage create delegate. Its unavailable audit must not fail the turn.
-      if (scenario === "failed" || scenario === "recovery")
-        expect(
-          sink.events.some((event) => event.message === "lesson stage recall audit unavailable"),
-        ).toBe(true);
+      expect(
+        sink.events.some((event) => event.message === "lesson stage recall audit unavailable"),
+      ).toBe(false);
     },
   );
 });
