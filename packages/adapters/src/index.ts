@@ -134,6 +134,7 @@ export * from "./media-video-poll.js";
 export {
   AGENT_MEMORY_MAX_BYTES,
   buildAgentMemoryPrompt,
+  buildMemoryReadPrompt,
   readAgentMemory,
 } from "./memory-context.js";
 export * from "./memory-provider-factory.js";

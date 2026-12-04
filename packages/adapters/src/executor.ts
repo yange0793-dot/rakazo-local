@@ -122,7 +122,11 @@ import { admitManagedRun } from "./managed-work-admission.js";
 import { settleManagedWorkEventsForRun } from "./managed-work-events.js";
 import { resumeManagedExternalInput } from "./managed-work-input.js";
 import { createMediaGenerationProvider } from "./media-generation-factory.js";
-import { buildAgentMemoryPrompt, readAgentMemory } from "./memory-context.js";
+import {
+  buildAgentMemoryPrompt,
+  buildMemoryReadPrompt,
+  readAgentMemory,
+} from "./memory-context.js";
 import { recordNotebookSources } from "./memory-notebook.js";
 import { resolveMemberMainModel, selectConfiguredModel } from "./model-roles.js";
 import {
@@ -959,9 +963,12 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
                 .slice(sourceHistoryIndex + 1)
                 .filter((message) => message.steeringMessages.length === 0);
         const externalRecall = nonOwnerChatRun || Boolean(thread.externalConversationId);
+        const managedMemoryReadPath = semanticMemory?.describe().capabilities.managedFacts === true;
+        // The managed handbook is searched by the agent. Do not also inject ranked excerpts.
+        const automaticMemoryProvider = managedMemoryReadPath ? null : semanticMemory;
         const recallPromise = semanticRecallForRun(
           {
-            provider: semanticMemory,
+            provider: automaticMemoryProvider,
             scope: memoryScope,
             botId: bot.id,
             run,
@@ -979,7 +986,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         // Lessons recall alongside facts, with their own namespace and query.
         const lessonRecallPromise = lessonRecallForRun(
           {
-            provider: semanticMemory,
+            provider: automaticMemoryProvider,
             botId: bot.id,
             run,
             sourceMessage,
@@ -1990,7 +1997,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         const initialLessons = turnCheckpoint || scripted ? [] : lessonNotes.shown;
         const recallStage = createRunStageRecall(
           {
-            provider: semanticMemory,
+            provider: automaticMemoryProvider,
             botId: bot.id,
             threadId: thread.id,
             secrets: runSecrets,
@@ -2234,8 +2241,9 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
                 ? [groupContext, GROUP_UNADDRESSED_REPLY_GUIDANCE].filter(Boolean).join("\n")
                 : groupContext,
               messagingContext,
-              redactedMemoryContext: buildAgentMemoryPrompt(memoryDocuments, undefined, runSecrets)
-                .text,
+              redactedMemoryContext: managedMemoryReadPath
+                ? buildMemoryReadPrompt(memoryDocuments, runSecrets).text
+                : buildAgentMemoryPrompt(memoryDocuments, undefined, runSecrets).text,
               redactedScratchpadContext: scratchpadContext
                 ? redactSecrets(scratchpadContext, runSecrets)
                 : undefined,

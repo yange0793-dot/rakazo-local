@@ -3,6 +3,7 @@ import type { AdapterContext, SemanticMemoryResponse } from "@rakazo/adapter-kit
 import { MEMORY_REVISION_CONFLICT_ERROR } from "@rakazo/adapter-kit";
 import {
   buildAgentMemoryPrompt,
+  buildMemoryReadPrompt,
   isScratchpadStatus,
   listScratchpadItems,
   mapScratchpadItem,
@@ -267,7 +268,10 @@ export function memoryRoutes(ctx: RouterContext) {
           botId: input.botId,
           signal: context.signal ?? new AbortController().signal,
         });
-        return buildAgentMemoryPrompt(documents).plan;
+        const configured = await deps.memoryProviders.resolve(context.actor.spaceId);
+        return configured?.provider.describe().capabilities.managedFacts === true
+          ? buildMemoryReadPrompt(documents).plan
+          : buildAgentMemoryPrompt(documents).plan;
       }),
       update: authed.memory.update.handler(async ({ context, input }) => {
         const doc = await deps.prisma.memoryDocument.findFirst({

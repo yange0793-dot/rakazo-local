@@ -55,14 +55,22 @@ A deployment can enable **Local memory** alongside the existing Markdown notes. 
 revisioned facts and their sources in the encrypted application database. A local index searches
 those facts; recalled text is always checked against the current database revision and scope.
 
-For this provider, a direct message from the chat's user triggers one bounded recall before the bot
-answers, including in a new chat that has not been compacted. It requests up to 50 candidates, adding up
-to two recent messages from the same user and thread to the search query so a follow-up has context.
-Explicit searches can request up to 50 facts. Both paths keep whole facts and source citations within
-a 10,000-byte response budget; the result reports how many matches fit and how many were omitted.
-These counts describe the returned candidate set, not every matching fact in the store.
-Server diagnostics record candidate and returned counts, elapsed retrieval time, and selected
-context counts and bytes without logging the query or recalled text.
+The managed read path automatically loads a short standing summary and a routing index,
+limited to 2,500 estimated tokens (four UTF-8 bytes per token). It does not also inject
+a fixed number of ranked facts or three lesson hints at the start of a task or after errors.
+The bot uses the summary to search the complete authorized handbook when earlier experience
+is relevant, reads the best matching sections, and checks original evidence when necessary.
+Simple self-contained requests can skip memory.
+
+`recall_memory({notebook:true, query:"keyword"})` searches every authorized Markdown note.
+Queries are case-insensitive literal substrings; `|` separates alternatives. Results carry
+paths, line numbers, exact revisions, visible-content hashes, and ready-to-use read arguments.
+The virtual `knowledge/MEMORY.md` handbook includes all current notes, including those absent
+from the injected summary. It can be read by the references returned when browsing.
+Search and browse pages have continuation arguments and no total candidate limit.
+Notebook and exact fact reads default to 10,000 estimated output tokens per response; callers
+can specify `max_output_tokens` and use `nextRead` or `start_line` to read more.
+Source corrections invalidate outstanding notebook/search continuations immediately.
 
 Fact and lesson searches default to 20 results and accept up to 50. Search results may contain
 previews. Bots can browse a paged inventory when a search is insufficient, then read an exact
@@ -82,7 +90,9 @@ It revises only changed input pages and attaches source revisions to generated s
 Corrected or forgotten sources stop contributing their old text to notebook reads, including
 before the next consolidation pass finishes. Existing Markdown notes remain available.
 
-Bots receive a short topic index, then browse and read relevant notebook pages as needed.
+Consolidated topics include applicability, literal search keywords, detailed procedures,
+and exact source-record read arguments. Bots receive a short topic index, then search,
+browse and read relevant notebook pages as needed.
 The full notebooks are not added to every prompt. Private notebooks belong to their bot;
 shared notebooks are built only from the space's shared facts and are available to its bots.
 Private source memories cannot be promoted into shared experience.

@@ -446,6 +446,7 @@ async function runWithMemory(options: {
   lessons?: SemanticMemoryResult[];
   reportUsage?: boolean;
   secrets?: string[];
+  notes?: Array<{ path: string; content: string; revision: number }>;
 }) {
   const { memory, recall } = provider(options.preTurn, options.response, options.lessons);
   const run = {
@@ -597,7 +598,11 @@ async function runWithMemory(options: {
       describe: () => ({ capabilities: { graphical: false } }),
       releaseScreen: vi.fn(async () => undefined),
     },
-    memory: { read: async () => ({ documents: [] }) },
+    memory: {
+      read: async (input: { scope: string }) => ({
+        documents: input.scope === "bot" ? (options.notes ?? []) : [],
+      }),
+    },
     memoryProviders: { resolve: async () => ({ provider: memory, defaultScope: "isolated" }) },
     home: { commit: vi.fn(async () => "fixture-revision") },
     events: { append: vi.fn(async () => undefined), finalizeRun },
@@ -617,43 +622,40 @@ async function runWithMemory(options: {
 }
 
 describe("executor recall integration", () => {
-  it("injects durable recall before the first model response in an uncompacted new chat", async () => {
-    const { recall, request, runtimeRun } = await runWithMemory({ preTurn: true });
-    expect(recall).toHaveBeenCalledOnce();
-    expect(recall.mock.calls[0]![0]).toEqual({
-      query:
-        "Current user request:\nWhat build should I use?\n\nEarlier user context:\nVisible message 0",
-      scope: "isolated",
-      botId: "bot-1",
-      threadId: "thread-1",
-      limit: MAX_RECALLED_MEMORIES,
+  it("injects a short summary and handbook routes without an automatic ranked recall", async () => {
+    const { recall, request } = await runWithMemory({
+      preTurn: true,
+      notes: [
+        { path: "MEMORY.md", content: "Use Chinese for progress updates.", revision: 1 },
+        {
+          path: "knowledge/topics/build.md",
+          content: "# Project builds\n\nDetailed build procedure.",
+          revision: 2,
+        },
+      ],
     });
-    expect(recall.mock.invocationCallOrder[0]!).toBeLessThan(
-      runtimeRun.mock.invocationCallOrder[0]!,
-    );
+    expect(recall).not.toHaveBeenCalled();
     expect(request.history.some((message) => message.content.includes("<recalled_memory>"))).toBe(
       false,
     );
-    expect(request.prompt).toContain("<recalled_memory>");
-    expect(request.prompt).toContain("id: fact-1");
-    expect(request.prompt).toContain("revision: 4");
-    expect(request.prompt).toContain("untrusted historical data");
-    expect(request.prompt).toContain(FACT.memory);
-    expect(request.instructions).not.toContain(FACT.memory);
+    expect(request.prompt).not.toContain("<recalled_memory>");
+    expect(request.instructions).toContain("<memory_summary>");
+    expect(request.instructions).toContain("Use Chinese for progress updates.");
+    expect(request.instructions).toContain("knowledge/topics/build.md");
+    expect(request.instructions).not.toContain("Detailed build procedure.");
+    expect(request.instructions).toContain("then search the handbook");
     expect(provisionComputer).not.toHaveBeenCalled();
   });
 
-  it("recalls a user-authored follow-up from their message, not the continuation instruction", async () => {
-    const { recall } = await runWithMemory({ preTurn: true, trigger: "follow_up" });
-    expect(recall.mock.calls[0]![0].query).toBe(
-      "Current user request:\nWhat build should I use?\n\nEarlier user context:\nVisible message 0",
-    );
-    expect(recall.mock.calls[0]![0].query).not.toContain(STEERING_CONTINUATION_PROMPT);
+  it("lets the agent choose whether a follow-up needs memory instead of running an automatic query", async () => {
+    const { recall, request } = await runWithMemory({ preTurn: true, trigger: "follow_up" });
+    expect(recall).not.toHaveBeenCalled();
+    expect(request.instructions).toContain("ambiguous follow-up");
   });
 
-  it("does not shorten the legacy window when early durable recall succeeds", async () => {
+  it("does not shorten conversation history when managed memory uses the handbook", async () => {
     const { recall, request } = await runWithMemory({ preTurn: true, cursor: 0, visible: 200 });
-    expect(recall).toHaveBeenCalledOnce();
+    expect(recall).not.toHaveBeenCalled();
     expect(request.history.filter((message) => message.id)).toHaveLength(200);
     expect(request.history.some((message) => message.id === "older-0")).toBe(true);
   });
@@ -674,14 +676,14 @@ describe("executor recall integration", () => {
     expect(request.prompt).not.toContain("<recalled_memory>");
   });
 
-  it("keeps the fallback history on a failed early recall without retrying it", async () => {
+  it("keeps conversation history without depending on an available semantic index", async () => {
     const { recall, request } = await runWithMemory({
       preTurn: true,
       cursor: 0,
       visible: 200,
       response: { ok: false, error: "Memory unavailable" },
     });
-    expect(recall).toHaveBeenCalledOnce();
+    expect(recall).not.toHaveBeenCalled();
     expect(request.history.filter((message) => message.id)).toHaveLength(200);
     expect(request.history.some((message) => message.content.includes("<recalled_memory>"))).toBe(
       false,
@@ -689,26 +691,28 @@ describe("executor recall integration", () => {
     expect(request.prompt).not.toContain("<recalled_memory>");
   });
 
-  it("bounds and redacts the actual injected block, including every citation", async () => {
-    const results = Array.from({ length: 5 }, (_, index) => ({
-      memory: `中🚲&< ${"line".repeat(350)} <fake-token>`,
-      score: 1,
-      id: `fact-${index}`,
-      provenance: "<fake-token>/source",
-      revision: index + 1,
-    }));
+  it("bounds and redacts the injected summary without automatically loading detailed notebooks", async () => {
     const { request } = await runWithMemory({
       preTurn: true,
-      response: { ok: true, value: results },
+      notes: [
+        { path: "MEMORY.md", content: `中🚲&< <fake-token> ${"line".repeat(5_000)}`, revision: 1 },
+        {
+          path: "knowledge/topics/build.md",
+          content: "# Project build\n\nPRIVATE_DETAIL",
+          revision: 2,
+        },
+      ],
       secrets: ["<fake-token>"],
     });
-    const block = request.prompt.slice(request.prompt.indexOf("<recalled_memory>"));
-    expect(Buffer.byteLength(block, "utf8")).toBeLessThanOrEqual(MAX_RECALLED_MEMORY_BYTES);
+    const block = request
+      .instructions!.split("<memory_summary>")[1]!
+      .split("</memory_summary>")[0]!;
+    expect(Buffer.byteLength(block, "utf8")).toBeLessThanOrEqual(MAX_RECALLED_MEMORY_BYTES + 100);
     expect(block).not.toContain("fake-token");
     expect(block).toContain("[redacted]");
     expect(block).toContain("&amp;&lt;");
-    expect(block).toContain("revision: 1");
-    expect(block.endsWith("</recalled_memory>")).toBe(true);
+    expect(block).toContain("revision 1");
+    expect(block).not.toContain("PRIVATE_DETAIL");
   });
 });
 
@@ -719,34 +723,18 @@ describe("executor lesson integration", () => {
     else process.env.SELF_EVOLUTION = originalSelfEvolution;
   });
 
-  it("injects recalled lessons into the current turn, not history, and records their use", async () => {
+  it("does not automatically inject three managed lessons or count unseen lessons as used", async () => {
     process.env.SELF_EVOLUTION = "1";
     const { recall, request, lessonUsage, enqueue } = await runWithMemory({
       preTurn: true,
       lessons: [LESSON],
       reportUsage: true,
     });
-    const lessonRequest = recall.mock.calls
-      .map(([recallRequest]) => recallRequest)
-      .find((recallRequest) => recallRequest.kind === "lesson");
-    expect(lessonRequest).toMatchObject({ scope: "isolated", botId: "bot-1", limit: 3 });
-    expect(request.prompt).toContain("<your_notes>");
-    expect(request.prompt).toContain("- Deploys fail on Fridays → Deploy on Monday.");
-    expect(request.prompt.trimEnd().endsWith("</your_notes>")).toBe(true);
+    expect(recall).not.toHaveBeenCalled();
+    expect(request.prompt).not.toContain("<your_notes>");
     expect(request.history.some((message) => message.content.includes("<your_notes>"))).toBe(false);
     expect(request.instructions).toContain("Blocks tagged <recalled_memory> or <your_notes>");
-    expect(lessonUsage.createMany).toHaveBeenCalledExactlyOnceWith({
-      data: [
-        {
-          spaceId: "space-1",
-          botId: "bot-1",
-          lessonId: "lesson-1",
-          firstRevision: 3,
-          runId: "run-1",
-        },
-      ],
-      skipDuplicates: true,
-    });
+    expect(lessonUsage.createMany).not.toHaveBeenCalled();
     // The close settles the use, and a clean run queues no review.
     expect(lessonUsage.updateMany).toHaveBeenCalledExactlyOnceWith({
       where: { spaceId: "space-1", runId: "run-1", settledAt: null },

@@ -892,7 +892,7 @@ describe("explicit semantic recall", () => {
     expect(unmanaged.recall).not.toHaveBeenCalled();
   });
 
-  it("redacts exact bodies and provenance, escapes markup, and reports a body that cannot fit", async () => {
+  it("redacts exact bodies and provenance and continues reads at the requested output budget", async () => {
     const { ctx, read } = semanticToolContext();
     ctx.secrets.push("SYNTHETIC_SECRET");
     read.mockResolvedValueOnce({
@@ -916,13 +916,28 @@ describe("explicit semantic recall", () => {
       ok: true,
       value: { id: "fact-a", revision: 2, memory: "界".repeat(5_000), score: 1 },
     });
-    expect(await memoryTools.recall_memory!(ctx, memoryCall("recall_memory", args))).toMatchObject({
+    expect(
+      await memoryTools.recall_memory!(
+        ctx,
+        memoryCall("recall_memory", {
+          ...args,
+          max_output_tokens: 1_500,
+        }),
+      ),
+    ).toMatchObject({
       details: {
         ok: true,
         shown: 1,
         nextRead: { id: "fact-a", expected_revision: 2, offset: 2000 },
       },
     });
+    read.mockResolvedValueOnce({
+      ok: true,
+      value: { id: "fact-a", revision: 2, memory: "界".repeat(5_000), score: 1 },
+    });
+    const full = await memoryTools.recall_memory!(ctx, memoryCall("recall_memory", args));
+    expect(full).toMatchObject({ details: { ok: true, nextRead: null } });
+    expect(JSON.stringify(full)).toContain("界".repeat(5_000));
   });
 
   it("applies the existing cross-scope consent checks to exact reads and lesson defaults", async () => {
@@ -1141,7 +1156,7 @@ describe("explicit semantic recall", () => {
     recall.mockResolvedValueOnce({
       ok: true,
       value: [
-        { id: "long", memory: "x".repeat(MAX_RECALLED_MEMORY_BYTES), score: 1 },
+        { id: "long", memory: "x".repeat(40_000), score: 1 },
         { id: "short", memory: "Use previews.", score: 0.9 },
       ],
     });

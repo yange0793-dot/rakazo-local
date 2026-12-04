@@ -109,6 +109,7 @@ export const SemanticMemoryRecallInputSchema = z
         id: z.string().trim().min(1),
         expected_revision: z.number().int().positive(),
         offset: z.number().int().nonnegative().optional(),
+        max_output_tokens: z.number().int().positive().optional(),
         scope: z.enum(["current", "isolated", "shared"]).default("current"),
         kind: z.literal("lesson").optional(),
       })
@@ -134,10 +135,15 @@ export const SemanticMemoryRecallInputSchema = z
           .string()
           .regex(/^[a-f0-9]{64}$/)
           .optional(),
+        start_line: z.number().int().positive().optional(),
+        max_output_tokens: z.number().int().positive().optional(),
         scope: z.enum(["current", "isolated", "shared"]).default("current"),
         kind: z.undefined().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((input) => input.start_line === undefined || input.offset === 0, {
+        message: "Use start_line or offset, not both.",
+      }),
   ])
   .refine(
     (input) => input.kind !== "lesson" || input.scope === "current" || input.scope === "isolated",

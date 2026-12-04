@@ -21,17 +21,18 @@ import type { PrismaClient } from "@rakazo/db";
 import { boundHistoryResponse, readHistory, searchHistory } from "@rakazo/db";
 import { sharedMemorySaveError } from "./builtin-tools.js";
 import { redactConnectorPayload, sanitizeConnectorError } from "./connector-safety.js";
-import {
-  buildRecalledMemory,
-  MAX_RECALLED_MEMORIES,
-  MAX_RECALLED_MEMORY_BYTES,
-} from "./history-compaction.js";
+import { buildRecalledMemory, MAX_RECALLED_MEMORIES } from "./history-compaction.js";
 import {
   memoryDerivationsForEdit,
   memoryReadSource,
   memorySourceFactsArgument,
 } from "./memory-derivation.js";
-import { memoryTextPage, readNotebook, recordNotebookSources } from "./memory-notebook.js";
+import {
+  memoryOutputBytes,
+  memoryTextPage,
+  readNotebook,
+  recordNotebookSources,
+} from "./memory-notebook.js";
 import { editMemory } from "./memory-tools.js";
 import type { RunContext } from "./run-context.js";
 import { isRunTainted } from "./run-context.js";
@@ -694,7 +695,12 @@ export const memoryTools: ToolHandlers = {
       }
       let page: ReturnType<typeof memoryTextPage>;
       try {
-        page = memoryTextPage(response.value.memory, parsed.data.offset ?? 0, ctx.secrets);
+        page = memoryTextPage(
+          response.value.memory,
+          parsed.data.offset ?? 0,
+          ctx.secrets,
+          memoryOutputBytes(parsed.data.max_output_tokens),
+        );
       } catch (error) {
         return call.finish({ error: sanitizeConnectorError(error, ctx.secrets) });
       }
@@ -703,7 +709,8 @@ export const memoryTools: ToolHandlers = {
         ctx.secrets,
         {
           maxFacts: 1,
-          maxBytes: MAX_RECALLED_MEMORY_BYTES,
+          // The page budget is for content; keep room for the source citation and wrapper.
+          maxBytes: memoryOutputBytes(parsed.data.max_output_tokens) + 2_000,
         },
       );
       if (!rendered.shown) {
@@ -806,7 +813,7 @@ export const memoryTools: ToolHandlers = {
     }));
     const rendered = buildRecalledMemory(previews, ctx.secrets, {
       maxFacts: limit,
-      maxBytes: MAX_RECALLED_MEMORY_BYTES,
+      maxBytes: memoryOutputBytes(),
     });
     return call.finish({
       kind: "agent_tool_result",
