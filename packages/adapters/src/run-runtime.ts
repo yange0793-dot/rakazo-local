@@ -41,6 +41,7 @@ import { reconcileManagedWorkEvents } from "./managed-work-events.js";
 import { McpConnector, mcpStdioOptionsFromEnv } from "./mcp-connector.js";
 import { McpOAuthBroker } from "./mcp-oauth.js";
 import { reconcileMediaVideos } from "./media-video-poll.js";
+import { learnRunMemory } from "./memory-learning.js";
 import { createMessagingContextLoader } from "./messaging-context.js";
 import { createModelCreditReconciler } from "./model-credit-reconciler.js";
 import { localModelsApiKey } from "./pi-local-provider-id.js";
@@ -235,6 +236,22 @@ export function createRunRuntime(
     messaging: messaging ? createMessagingContextLoader(deps.prisma) : undefined,
     web: createWebProvider(),
   });
+  const loadMemorySecrets = async (context: AdapterContext) => {
+    if (!context.botId) throw new Error("Automatic memory requires its bot scope.");
+    const scope = { spaceId: context.spaceId, userId: context.userId, botId: context.botId };
+    const [commandEnvironment, loginRedactions, model] = await Promise.all([
+      loadBotCommandEnvironment(deps.prisma, deps.secretStore, scope),
+      loadLoginPasswordRedactions(deps.prisma, deps.secretStore, scope),
+      executor.resolveModel(scope),
+    ]);
+    return [
+      ...runSecrets,
+      ...commandCredentialRedactions(commandEnvironment),
+      ...loginRedactions,
+      ...(model.apiKey ? [model.apiKey] : []),
+      ...(model.oauth ? [model.oauth.credential.access, model.oauth.credential.refresh] : []),
+    ].filter((value): value is string => Boolean(value));
+  };
   const automaticMemory = extractionConfigured
     ? {
         prisma: deps.prisma,
@@ -242,21 +259,7 @@ export function createRunRuntime(
         memoryProviders: deps.memoryProviders,
         jobs: deps.jobs,
         secrets: runSecrets,
-        loadSecrets: async (context: AdapterContext) => {
-          if (!context.botId) throw new Error("Automatic memory requires its bot scope.");
-          const scope = { spaceId: context.spaceId, userId: context.userId, botId: context.botId };
-          const [commandEnvironment, loginRedactions, model] = await Promise.all([
-            loadBotCommandEnvironment(deps.prisma, deps.secretStore, scope),
-            loadLoginPasswordRedactions(deps.prisma, deps.secretStore, scope),
-            executor.resolveModel(scope),
-          ]);
-          return [
-            ...commandCredentialRedactions(commandEnvironment),
-            ...loginRedactions,
-            ...(model.apiKey ? [model.apiKey] : []),
-            ...(model.oauth ? [model.oauth.credential.access, model.oauth.credential.refresh] : []),
-          ].filter((value): value is string => Boolean(value));
-        },
+        loadSecrets: loadMemorySecrets,
         extractor: createLangMemExtractor({
           pythonPath: env.memoryExtractorPython!,
           scriptPath: env.memoryExtractorScript!,
@@ -282,11 +285,41 @@ export function createRunRuntime(
       }
     : undefined;
   const archiveMemory = automaticMemory
-    ? (
+    ? async (
         input: { threadId: string; botId: string; userId: string },
         context: AdapterContext,
         options?: { maxBatches?: number; force?: boolean },
-      ) => archiveConversationMemory(automaticMemory, input, context, options)
+      ) => {
+        await archiveConversationMemory(automaticMemory, input, context, options);
+        if (options?.force) {
+          const runs = await deps.prisma.run.findMany({
+            where: {
+              threadId: input.threadId,
+              botId: input.botId,
+              userId: input.userId,
+              sourceMessageId: { not: null },
+              trigger: { in: ["user", "follow_up"] },
+              status: { in: ["completed", "failed"] },
+            },
+            orderBy: { createdAt: "asc" },
+            select: { id: true },
+          });
+          for (const run of runs)
+            await learnRunMemory(
+              {
+                prisma: deps.prisma,
+                runtime: deps.runtime,
+                memory: deps.memory,
+                jobs: deps.jobs,
+                memoryProviders: deps.memoryProviders,
+                resolveModel: executor.resolveModel,
+                loadSecrets: loadMemorySecrets,
+              },
+              run.id,
+              { signal: context.signal, drain: true },
+            );
+        }
+      }
     : undefined;
   const jobHandlers = createBackgroundJobHandlers({
     executor,
@@ -303,6 +336,8 @@ export function createRunRuntime(
     secretStore: deps.secretStore,
     memoryProviders: deps.memoryProviders,
     archiveConversationMemory: archiveMemory,
+    memory: deps.memory,
+    loadMemorySecrets,
     deploymentModelKey: env.deploymentModelKey,
     deploymentModelConfigured: env.deploymentModelConfigured,
     messaging,

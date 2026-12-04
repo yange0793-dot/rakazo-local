@@ -240,7 +240,7 @@ describe("managed local memory provider", () => {
       error: MEMORY_REVISION_CONFLICT_ERROR,
       code: "CONFLICT",
     });
-    expect(f.jobs.enqueue).toHaveBeenCalledTimes(1);
+    expect(f.jobs.enqueue).toHaveBeenCalledTimes(2);
   });
 
   it("surfaces job/index failures rather than pretending the index synchronized", async () => {
@@ -339,7 +339,7 @@ describe("managed local memory provider", () => {
     };
     expect(await f.provider.correctFact!(request, ctx)).toEqual({ ok: true, value });
     expect(store.correct).toHaveBeenCalledWith(request, ctx);
-    expect(f.jobs.enqueue).toHaveBeenCalledTimes(1);
+    expect(f.jobs.enqueue).toHaveBeenCalledTimes(2);
     expect(await f.provider.listFacts!({ botId: "bot-a", scope: "isolated" }, ctx)).toMatchObject({
       ok: true,
       value: { supported: true },

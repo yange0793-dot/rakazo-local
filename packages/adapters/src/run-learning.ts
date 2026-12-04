@@ -125,6 +125,21 @@ export async function finishRunLearning(ctx: RunContext, signals: RunSignals): P
     runId,
     outcome: inconclusive ? null : signals.denied ? "denied" : signals.outcome,
   });
+  if (
+    (run.trigger === "user" || run.trigger === "follow_up") &&
+    !ctx.thread.groupId &&
+    !ctx.thread.externalConversationId
+  ) {
+    await deps.jobs.enqueue({
+      name: "memory.learn",
+      payload: { runId },
+      replaceKey: `memory.learn:${runId}`,
+      keepExisting: true,
+      availableAt: new Date((deps.now?.() ?? new Date()).getTime() + 60_000),
+      maxAttempts: 2,
+    });
+    return;
+  }
   // One reflection per run: the replace key absorbs a repeat of the same run.
   if (signals.signals.length === 0) return;
   if (run.trigger === "routine" && run.routineId && (await routineReviewedRecently(ctx))) return;

@@ -109,21 +109,36 @@ export class MarkdownMemoryStore implements MemoryStore {
           spaceId: context.spaceId,
           scope: request.scope,
           botId: request.botId ?? null,
-          ...(request.path ? { path: request.path } : {}),
+          ...(request.path
+            ? { path: request.path }
+            : {
+                path: { not: { startsWith: "knowledge/state/" } },
+              }),
         },
         orderBy: [{ updatedAt: "desc" }, { path: "asc" }],
       });
       const visible = await Promise.all(
-        documents.map(async (doc) => ({
-          id: doc.id,
-          path: doc.path,
-          content:
-            request.purpose === "edit"
-              ? doc.content
-              : (await this.projection(doc, context)).content,
-          revision: doc.revision,
-          updatedAt: doc.updatedAt.toISOString(),
-        })),
+        documents.map(async (doc) => {
+          const projected = request.purpose === "edit" ? null : await this.projection(doc, context);
+          return {
+            id: doc.id,
+            path: doc.path,
+            content: request.purpose === "edit" ? doc.content : projected!.content,
+            revision: doc.revision,
+            updatedAt: doc.updatedAt.toISOString(),
+            ...(projected?.derivations.length
+              ? {
+                  sources: [
+                    ...new Map(
+                      projected.derivations
+                        .flatMap((span) => span.sources)
+                        .map((source) => [JSON.stringify(source), source]),
+                    ).values(),
+                  ],
+                }
+              : {}),
+          };
+        }),
       );
       return { documents: visible };
     });
@@ -139,6 +154,7 @@ export class MarkdownMemoryStore implements MemoryStore {
       const documents = await this.prisma.memoryDocument.findMany({
         where: {
           spaceId: context.spaceId,
+          path: { not: { startsWith: "knowledge/state/" } },
           ...(request.scope === "all" ? {} : { scope: request.scope }),
           ...(request.scope === "user"
             ? { botId: null }
@@ -374,6 +390,7 @@ export class MarkdownMemoryStore implements MemoryStore {
           scope: request.scope,
           botId: request.botId ?? null,
           path: request.path,
+          ...(request.expectedRevision === undefined ? {} : { revision: request.expectedRevision }),
         },
       });
       return { removed: count > 0 };

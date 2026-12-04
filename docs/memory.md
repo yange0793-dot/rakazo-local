@@ -56,13 +56,40 @@ revisioned facts and their sources in the encrypted application database. A loca
 those facts; recalled text is always checked against the current database revision and scope.
 
 For this provider, a direct message from the chat's user triggers one bounded recall before the bot
-answers, including in a new chat that has not been compacted. It requests up to 20 facts, adding up
+answers, including in a new chat that has not been compacted. It requests up to 50 candidates, adding up
 to two recent messages from the same user and thread to the search query so a follow-up has context.
 Explicit searches can request up to 50 facts. Both paths keep whole facts and source citations within
 a 10,000-byte response budget; the result reports how many matches fit and how many were omitted.
 These counts describe the returned candidate set, not every matching fact in the store.
 Server diagnostics record candidate and returned counts, elapsed retrieval time, and selected
 context counts and bytes without logging the query or recalled text.
+
+Fact and lesson searches default to 20 results and accept up to 50. Search results may contain
+previews. Bots can browse a paged inventory when a search is insufficient, then read an exact
+revision in successive pages. A response budget limits each page, not the size of the memory
+that can eventually be read.
+
+## Task experience
+
+When local managed memory and automatic learning are enabled, finished private user tasks can
+contribute reusable experience. Background extraction reads the task, messages and stored tool
+receipts in bounded segments. Each experience keeps source evidence and distinguishes an
+observation from tool verification or explicit user confirmation. A successful run alone is
+not treated as proof. Runs with nothing reusable produce no new experience.
+
+A background consolidation pass organizes current facts and experiences into topic notebooks.
+It revises only changed input pages and attaches source revisions to generated sections.
+Corrected or forgotten sources stop contributing their old text to notebook reads, including
+before the next consolidation pass finishes. Existing Markdown notes remain available.
+
+Bots receive a short topic index, then browse and read relevant notebook pages as needed.
+The full notebooks are not added to every prompt. Private notebooks belong to their bot;
+shared notebooks are built only from the space's shared facts and are available to its bots.
+Private source memories cannot be promoted into shared experience.
+
+Processing checkpoints keep long tasks resumable. Clearing an eligible private conversation
+drains its pending fact and task-experience extraction before removing messages; an extraction
+failure leaves the messages in place.
 
 The local index supplies up to 50 candidates before the database filters obsolete revisions and
 history generations. A stale first match therefore does not consume the entire requested result

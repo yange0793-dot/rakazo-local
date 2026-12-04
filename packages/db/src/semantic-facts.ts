@@ -24,12 +24,12 @@ import { getLogger } from "@rakazo/logging";
 import type { ContentEncryption } from "./content-encryption.js";
 import { contentEncryptionOf } from "./content-encryption.js";
 import { managedWorkOriginAvailable } from "./coordination.js";
-import { Prisma } from "./generated/prisma/client.js";
 import type {
   SemanticFact as FactRecord,
   SemanticMemoryIndexOutbox as IndexRecord,
   PrismaClient,
 } from "./generated/prisma/client.js";
+import { Prisma } from "./generated/prisma/client.js";
 import { runAsSystem, runAsTenant } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
@@ -746,8 +746,12 @@ export class SemanticFactStore {
     return (
       !provenance.retiredDerivation &&
       (!provenance.derivedFrom ||
-        (await this.currentDerivationSources(db, provenance.derivedFrom, row.spaceId, row.botId)) !==
-          null)
+        (await this.currentDerivationSources(
+          db,
+          provenance.derivedFrom,
+          row.spaceId,
+          row.botId,
+        )) !== null)
     );
   }
 
@@ -983,6 +987,111 @@ export class SemanticFactStore {
     });
   }
 
+  /** Host-only experience write with an idempotent segment identity and live source fence. */
+  async saveExperience(
+    input: {
+      botId: string;
+      scope: DurableMemoryScope;
+      content: string;
+      segmentKey: string;
+      runId: string;
+      reflectionSource: ReflectionSource;
+      derivedFrom: MemorySourceFact[];
+      verification: "observed" | "tool_verified" | "user_confirmed";
+    },
+    ctx: AdapterContext,
+  ): Promise<SemanticFact | null> {
+    const content = contentValue(input.content);
+    const namespace = semanticFactNamespace(ctx.spaceId, input.scope, input.botId);
+    return this.transaction(ctx, async (tx) => {
+      await this.lockSpace(tx, ctx.spaceId);
+      await this.requireScope(tx, input.botId, ctx);
+      const run = await tx.run.findFirst({
+        where: {
+          id: input.runId,
+          spaceId: ctx.spaceId,
+          botId: input.botId,
+          userId: ctx.userId,
+          status: { in: ["completed", "failed"] },
+          trigger: { in: ["user", "follow_up"] },
+        },
+        select: { id: true, sourceMessageId: true, threadId: true },
+      });
+      if (
+        !run ||
+        !(await lockReflectionSource(
+          tx,
+          {
+            id: run.id,
+            spaceId: ctx.spaceId,
+            botId: input.botId,
+          },
+          input.reflectionSource,
+        ))
+      )
+        return null;
+      const thread = await tx.thread.findFirst({
+        where: {
+          id: run.threadId,
+          spaceId: ctx.spaceId,
+          botId: input.botId,
+          groupId: null,
+          externalConversationId: null,
+          helperBotId: null,
+        },
+        select: { id: true },
+      });
+      if (!thread || !run.sourceMessageId) return null;
+      const source = await this.sourceFor(
+        tx,
+        {
+          botId: input.botId,
+          source: { kind: "durable", runId: run.id, threadId: run.threadId },
+        },
+        ctx,
+      );
+      const dependencies = input.derivedFrom.length
+        ? await this.derivationSources(input.derivedFrom, { ...ctx, botId: input.botId }, tx)
+        : [];
+      if (!dependencies) return null;
+      if (
+        input.scope === "shared" &&
+        dependencies.some((item) => item.scope !== "shared" || item.kind === "lesson")
+      )
+        throw new Error("Private memory cannot become shared experience.");
+      await this.lockNamespace(tx, namespace);
+      await this.requireNotRetired(tx, namespace, input.botId, source);
+      const sourceKey = await this.sourceKey(ctx.spaceId, ["experience", run.id, input.segmentKey]);
+      await this.lockSource(tx, namespace, sourceKey);
+      const bound = await this.boundSource(tx, namespace, sourceKey);
+      if (bound) return bound.status === "active" ? factValue(bound) : null;
+      const now = new Date();
+      return this.insert(
+        tx,
+        {
+          botId: input.botId,
+          scope: input.scope,
+          namespace,
+          kind: "durable",
+          content,
+          provenance: {
+            ...source.provenance,
+            category: "experience",
+            experience: { verification: input.verification },
+            sourcePath: `knowledge/episodes/${run.id}/${input.segmentKey}`,
+            ...(dependencies.length ? { derivedFrom: dependencies } : {}),
+          },
+          status: "active",
+          source,
+          sourceKey,
+          createdAt: now,
+          updatedAt: now,
+        },
+        ctx,
+      );
+    });
+  }
+
   /**
    * Host-only lesson write. The reflection job calls this after checking a run; no model tool
    * reaches it, so a run cannot write its own note into later prompts.
@@ -1026,10 +1135,13 @@ export class SemanticFactStore {
       )
         return null;
       const evidence = provenance.harness?.evidence;
-      if (evidence?.messageId && !(await tx.message.findFirst({
-        where: { id: evidence.messageId },
-        select: { id: true },
-      })))
+      if (
+        evidence?.messageId &&
+        !(await tx.message.findFirst({
+          where: { id: evidence.messageId },
+          select: { id: true },
+        }))
+      )
         return null;
       if (input.replaces) {
         const previous = await tx.semanticFact.findFirst({
@@ -1325,11 +1437,14 @@ export class SemanticFactStore {
       ),
     ].sort())
       await this.lockSource(tx, namespace, key);
-    const findContentMatch = async (item: (typeof prepared)[number]) =>
-      (await this.boundSource(tx, namespace, item.contentKey!)) ??
-      (item.normalizedKey !== item.contentKey
-        ? await this.boundSource(tx, namespace, item.normalizedKey!)
-        : null);
+    const findContentMatch = async (item: (typeof prepared)[number]) => {
+      const match =
+        (await this.boundSource(tx, namespace, item.contentKey!)) ??
+        (item.normalizedKey !== item.contentKey
+          ? await this.boundSource(tx, namespace, item.normalizedKey!)
+          : null);
+      return match?.status === "active" ? match : null;
+    };
     const affected = new Set<string>();
     for (const item of prepared) {
       if (item.replacesId) affected.add(item.replacesId);
@@ -1486,14 +1601,11 @@ export class SemanticFactStore {
     ctx: AdapterContext,
   ): Promise<void> {
     for (const contentKey of new Set(contentKeys)) {
-      // A correction may restore content an earlier revision already bound.
-      const existing = await tx.semanticFactSource.findUnique({
+      // A correction or re-learned fact may restore content an earlier revision or tombstone bound.
+      await tx.semanticFactSource.upsert({
         where: { namespace_sourceKey: { namespace, sourceKey: contentKey } },
-        select: { id: true },
-      });
-      if (existing) continue;
-      await tx.semanticFactSource.create({
-        data: { spaceId: ctx.spaceId, namespace, sourceKey: contentKey, factId },
+        update: { factId },
+        create: { spaceId: ctx.spaceId, namespace, sourceKey: contentKey, factId },
       });
     }
   }
@@ -1575,6 +1687,8 @@ export class SemanticFactStore {
         for (const row of rows) {
           cursor = row.id;
           if (!includeHistory && !(await this.derivationCurrent(this.prisma, row))) continue;
+          if (!includeHistory && factValue(row).provenance.experience?.verification === "observed")
+            continue;
           if (!includeHistory && row.kind === "history") {
             const liveThread =
               row.sourceThreadId && row.sourceGeneration !== null
@@ -1841,7 +1955,12 @@ export class SemanticFactStore {
         else delete result.derivedFrom;
         result.retiredDerivation = true;
       }
-      if (changed || evidenceChanged || retired || remaining.length !== (alternateSources?.length ?? 0))
+      if (
+        changed ||
+        evidenceChanged ||
+        retired ||
+        remaining.length !== (alternateSources?.length ?? 0)
+      )
         return result;
     };
     const candidates = new Set(
@@ -1873,13 +1992,14 @@ export class SemanticFactStore {
           where: { id },
           data: {
             ...(current ? { provenance: JSON.stringify(current) } : {}),
-            ...((fromClearedThread || attributedToClearedThread)
+            ...(fromClearedThread || attributedToClearedThread
               ? { sourceThreadId: current?.threadId ?? null, sourceGeneration: null }
               : {}),
             updatedAt: fact.updatedAt,
           },
         });
-        if (current?.retiredDerivation) await this.enqueueIndex(tx, changed, fact.revision, "delete");
+        if (current?.retiredDerivation)
+          await this.enqueueIndex(tx, changed, fact.revision, "delete");
       }
       const snapshots = await tx.semanticFactRevision.findMany({
         where: { factId: id },
@@ -1965,6 +2085,8 @@ export class SemanticFactStore {
         )
           continue;
         if (!(await this.derivationCurrent(this.prisma, row))) continue;
+        if (request.query && factValue(row).provenance.experience?.verification === "observed")
+          continue;
         seen.add(row.id);
         const fact = factValue(row);
         results.push({

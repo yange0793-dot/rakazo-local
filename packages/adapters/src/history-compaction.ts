@@ -53,8 +53,8 @@ export const COMPACTION_BATCH_SIZE = 50;
 export const HISTORY_WINDOW_SIZE = 50;
 export const LEGACY_HISTORY_WINDOW_SIZE = 200;
 export const MAX_COMPACTED_SUMMARY_CHARS = 20_000;
-/** Per-turn automatic recall stays small: the delivery budget is five facts, not the tool's 20. */
-export const MAX_RECALLED_MEMORIES = 5;
+/** Candidate count is independent of the rendered context's byte budget. */
+export const MAX_RECALLED_MEMORIES = 50;
 /** The complete escaped/redacted data block, including its source citations. */
 export const MAX_RECALLED_MEMORY_BYTES = 10_000;
 /** A stored provenance quote is unbounded, so each citation is rendered up to this many bytes. */

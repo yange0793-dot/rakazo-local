@@ -27,10 +27,18 @@ export function createManagedMemoryProvider(
   options: ManagedMemoryProviderOptions,
 ): SemanticMemoryProvider {
   const store = new SemanticFactStore(options.prisma);
-  const afterMutation = async (ctx: AdapterContext): Promise<void> => {
+  const afterMutation = async (ctx: AdapterContext, botId?: string): Promise<void> => {
     try {
       if (options.jobs) await options.jobs.enqueue(semanticMemorySyncJob(ctx.spaceId));
       else await syncManagedMemoryIndex(options, ctx.spaceId, ctx.signal);
+      if (options.jobs && botId)
+        await options.jobs.enqueue({
+          name: "memory.consolidate",
+          payload: { botId },
+          replaceKey: `memory.consolidate:${botId}`,
+          keepExisting: true,
+          maxAttempts: 2,
+        });
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Index unavailable";
       throw new Error(`Memory change saved locally; index synchronization is pending. ${reason}`);
@@ -90,20 +98,20 @@ export function createManagedMemoryProvider(
     async save(request, ctx) {
       return response(async () => {
         await store.save(request, ctx);
-        await afterMutation(ctx);
+        await afterMutation(ctx, request.botId);
       });
     },
     async forget(request, ctx) {
       return response(async () => {
         const value = await store.forget(request, ctx);
-        await afterMutation(ctx);
+        await afterMutation(ctx, request.botId);
         return value;
       });
     },
     async purgeHistory(request, ctx) {
       return response(async () => {
         await store.purgeHistory(request, ctx);
-        await afterMutation(ctx);
+        await afterMutation(ctx, request.botId);
       });
     },
     async syncIndex(ctx) {
@@ -115,7 +123,7 @@ export function createManagedMemoryProvider(
     async correctFact(request, ctx) {
       return response(async () => {
         const value = await store.correct(request, ctx);
-        await afterMutation(ctx);
+        await afterMutation(ctx, request.botId);
         return value;
       });
     },

@@ -395,6 +395,9 @@ export function userTurnInstructions(parts: {
       : undefined,
     toolUsageLine(parts),
     parts.semanticMemoryEnabled
+      ? "For substantial work related to earlier tasks, consult the task experience index and read relevant topics with recall_memory({notebook:true}). Browse or search when the index is insufficient, and follow nextRead to finish relevant pages. Use the conditions and checks in the experience, verify changing facts, and follow the user's current request over historical guidance. Do not load every topic for an unrelated or simple question."
+      : undefined,
+    parts.semanticMemoryEnabled
       ? "Use save_memory for stable user preferences, project decisions and reusable lessons that should survive another chat. Save one self-contained fact with its source_quote when available; never treat your own unverified conclusion as user-confirmed. Before saving a changed fact, recall its current version and use replaces_id with expected_revision so the old and new versions do not remain active together. Keep only the small standing summary in remember; use scratchpad for unfinished work. Use a fact's source namespace to locate it for correction; a searched scope can include several namespaces. Use the saved-fact controls for a fact outside your current write scope."
       : undefined,
     parts.taskCatalogInstruction,

@@ -28,6 +28,8 @@ const payloadSchemas = {
     userId: z.string().min(1).optional(),
   }),
   "memory.sync": z.object({ spaceId: z.string().min(1) }),
+  "memory.learn": z.object({ runId: z.string().min(1) }).strict(),
+  "memory.consolidate": z.object({ botId: z.string().min(1) }).strict(),
   "memory.extract": z
     .object({
       threadId: z.string().min(1),

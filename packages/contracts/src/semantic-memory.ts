@@ -108,8 +108,34 @@ export const SemanticMemoryRecallInputSchema = z
       .object({
         id: z.string().trim().min(1),
         expected_revision: z.number().int().positive(),
+        offset: z.number().int().nonnegative().optional(),
         scope: z.enum(["current", "isolated", "shared"]).default("current"),
         kind: z.literal("lesson").optional(),
+      })
+      .strict(),
+    z
+      .object({
+        browse: z.literal(true),
+        query: z.string().trim().max(500).optional(),
+        cursor: z.string().min(1).optional(),
+        limit: z.number().int().min(1).max(50).default(20),
+        scope: z.enum(["current", "isolated", "shared"]).default("current"),
+        kind: z.literal("lesson").optional(),
+      })
+      .strict(),
+    z
+      .object({
+        notebook: z.literal(true),
+        path: z.string().min(1).max(500).optional(),
+        query: z.string().max(500).optional(),
+        offset: z.number().int().nonnegative().default(0),
+        expected_revision: z.number().int().positive().optional(),
+        expected_projection: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
+        scope: z.enum(["current", "isolated", "shared"]).default("current"),
+        kind: z.undefined().optional(),
       })
       .strict(),
   ])
@@ -127,6 +153,11 @@ export const SemanticFactProvenanceSchema = z.object({
   sourceId: z.string().optional(),
   quote: z.string().optional(),
   category: z.enum(["preference", "project", "experience", "reference"]).optional(),
+  experience: z
+    .object({
+      verification: z.enum(["observed", "tool_verified", "user_confirmed"]),
+    })
+    .optional(),
   observedAt: IsoDate.optional(),
   validFrom: IsoDate.optional(),
   validTo: IsoDate.optional(),

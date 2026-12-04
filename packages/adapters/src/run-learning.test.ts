@@ -94,6 +94,7 @@ function fixture(
       routineId: options.routineId ?? null,
     },
     context: CONTEXT,
+    thread: { groupId: null, externalConversationId: null },
     deps: {
       prisma: {
         run: { updateMany: runUpdateMany, findFirst: runFindFirst },
@@ -251,7 +252,7 @@ describe("collectRunSignals", () => {
 });
 
 describe("finishRunLearning", () => {
-  it("settles the lessons this run saw and queues one reflection", async () => {
+  it("settles lesson exposure and queues one full task extraction without a duplicate reflection", async () => {
     const { ctx, enqueue } = fixture();
     await finishRunLearning(ctx, {
       outcome: "completed",
@@ -266,8 +267,8 @@ describe("finishRunLearning", () => {
     });
     expect(enqueue).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        name: "harness.reflect",
-        payload: { runId: "run-1", auto: true },
+        name: "memory.learn",
+        payload: { runId: "run-1" },
       }),
     );
   });
@@ -353,10 +354,15 @@ describe("finishRunLearning", () => {
     expect(fresh.enqueue).toHaveBeenCalledOnce();
   });
 
-  it("queues nothing without a signal and touches nothing when self-evolution is off", async () => {
+  it("queues task experience even without a failure signal and does nothing when disabled", async () => {
     const quiet = fixture();
     await finishRunLearning(quiet.ctx, completed);
-    expect(quiet.enqueue).not.toHaveBeenCalled();
+    expect(quiet.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        name: "memory.learn",
+        payload: { runId: "run-1" },
+      }),
+    );
 
     process.env.SELF_EVOLUTION = "off";
     stubs.settleLessonUse.mockClear();

@@ -206,11 +206,12 @@ describe("archiveConversationMemory", () => {
       { scope: "user", path: "PROFILE.md", revision: 1, content: "常用中文交流" },
     ]);
     expect(store.applyBatch).toHaveBeenCalledWith(batch, [change], context);
-    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(2);
     expect(enqueue.mock.calls[0]?.[0]).toMatchObject({
       name: "memory.sync",
       payload: { spaceId: "space-a" },
     });
+    expect(enqueue.mock.calls[1]?.[0]).toMatchObject({ name: "memory.consolidate" });
   });
 
   it("passes a removal through only when the user's words ask for it", async () => {
@@ -247,7 +248,7 @@ describe("archiveConversationMemory", () => {
 
     expect(store.applyBatch).toHaveBeenCalledWith(batch, [removal], context);
     // A tombstone changes the index too, so the sync job is still enqueued.
-    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(2);
     expect(enqueue.mock.calls[0]?.[0]).toMatchObject({ name: "memory.sync" });
   });
 
@@ -548,6 +549,29 @@ describe("archiveConversationMemory", () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it("caps auxiliary notes to the memory budget without truncating batch messages", async () => {
+    const batch = makeBatch();
+    const { deps, extract } = setup({ batches: [batch, null] });
+    deps.memory.read = vi.fn(async () => ({
+      documents: [
+        {
+          id: "doc-1",
+          scope: "bot" as const,
+          path: "notes.md",
+          revision: 1,
+          content: "x".repeat(40 * 1024),
+          updatedAt: "2026-11-17T09:00:00.000Z",
+        },
+      ],
+    }));
+
+    await archiveConversationMemory(deps, target, context);
+
+    const request = extract.mock.calls[0]?.[0] as MemoryExtractionRequest;
+    expect(Buffer.byteLength(JSON.stringify(request.notes))).toBeLessThanOrEqual(32 * 1024);
+    expect(request.messages).toEqual(batch.messages);
+  });
+
   it("fails explicitly instead of truncating a source over the extractor limit", async () => {
     const huge = "字".repeat(1_500_000);
     const batch = makeBatch({
@@ -579,9 +603,9 @@ describe("archiveConversationMemory", () => {
     });
     extract.mockRejectedValueOnce(new Error("synthetic model failure"));
 
-    await expect(
-      archiveConversationMemory(deps, target, context, { force: true }),
-    ).rejects.toThrow("synthetic model failure");
+    await expect(archiveConversationMemory(deps, target, context, { force: true })).rejects.toThrow(
+      "synthetic model failure",
+    );
 
     expect(store.pause).not.toHaveBeenCalled();
     expect(store.applyBatch).not.toHaveBeenCalled();

@@ -141,6 +141,18 @@ function fixture(rows: FactRecord[] = []) {
           return data;
         },
       ),
+      upsert: vi.fn(
+        async ({
+          create,
+        }: {
+          where: { namespace_sourceKey: { namespace: string; sourceKey: string } };
+          update: { factId: string };
+          create: { namespace: string; sourceKey: string; factId: string };
+        }) => {
+          sources.set(`${create.namespace}:${create.sourceKey}`, create.factId);
+          return create;
+        },
+      ),
     },
     semanticFactRevision: {
       findUniqueOrThrow: vi.fn(async ({ where }) => {
@@ -1396,6 +1408,76 @@ describe("managed semantic fact authority", () => {
       revision: 3,
       status: "active",
     });
+  });
+
+  it("allows re-learning a fact with the same wording after the previous fact was forgotten", async () => {
+    const f = fixture();
+    const sources = new Map([
+      [
+        "message-a",
+        {
+          messageId: "message-a",
+          threadId: "thread-a",
+          text: "Prefer dark mode.",
+          observedAt: time,
+        },
+      ],
+      [
+        "message-b",
+        {
+          messageId: "message-b",
+          threadId: "thread-a",
+          text: "Prefer dark mode again.",
+          observedAt: time,
+        },
+      ],
+    ]);
+    const base = {
+      botId: "bot-a",
+      scope: "isolated" as const,
+      threadId: "thread-a",
+      sources,
+    };
+    expect(
+      await f.store.applyArchiveChanges(
+        f.db as never,
+        {
+          ...base,
+          changes: [
+            {
+              content: "Prefer dark mode.",
+              sourceMessageId: "message-a",
+              sourceQuote: "Prefer dark mode.",
+              category: "preference",
+            },
+          ],
+        },
+        ctx,
+      ),
+    ).toEqual({ saved: 1, updated: 0, removed: 0, skipped: 0 });
+    await f.store.forget(
+      { id: f.rows[0]!.id, botId: "bot-a", scope: "isolated", expectedRevision: 1 },
+      ctx,
+    );
+    expect(
+      await f.store.applyArchiveChanges(
+        f.db as never,
+        {
+          ...base,
+          changes: [
+            {
+              content: "Prefer dark mode.",
+              sourceMessageId: "message-b",
+              sourceQuote: "Prefer dark mode again.",
+              category: "preference",
+            },
+          ],
+        },
+        ctx,
+      ),
+    ).toEqual({ saved: 1, updated: 0, removed: 0, skipped: 0 });
+    expect(f.rows.filter((row) => row.status === "active")).toHaveLength(1);
+    expect(f.rows.find((row) => row.status === "active")?.content).toBe("Prefer dark mode.");
   });
 
   it("deduplicates an archived fact whose wording differs only by case, width and punctuation", async () => {

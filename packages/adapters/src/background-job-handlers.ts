@@ -7,6 +7,7 @@ import type {
   BackgroundJobHandlers,
   JobPublisher,
   MediaGenerationProvider,
+  MemoryStore,
   MessagingSurface,
   PaymentWalletProvider,
   SandboxProvider,
@@ -31,6 +32,7 @@ import type { createRunExecutor } from "./executor.js";
 import type { ExpoPushProvider } from "./expo-push.js";
 import { compactHistory } from "./history-compaction.js";
 import { pollMediaVideo } from "./media-video-poll.js";
+import { consolidateMemory, learnRunMemory } from "./memory-learning.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import {
   deliverMessagingOutbound,
@@ -78,6 +80,8 @@ export function createBackgroundJobHandlers(deps: {
   runtime: AgentRuntime;
   secretStore: SecretStore;
   memoryProviders: MemoryProviderResolver;
+  memory?: MemoryStore;
+  loadMemorySecrets?: (context: AdapterContext) => Promise<readonly string[]>;
   archiveConversationMemory?: (
     input: { threadId: string; botId: string; userId: string },
     context: AdapterContext,
@@ -249,6 +253,40 @@ export function createBackgroundJobHandlers(deps: {
     "memory.sync": async ({ spaceId }) => {
       await syncSemanticMemorySpace(deps, spaceId);
     },
+    "memory.learn": asOwner(run, async ({ runId }) => {
+      if (!deps.memory) return;
+      await learnRunMemory(
+        {
+          prisma: deps.prisma,
+          runtime: deps.runtime,
+          memory: deps.memory,
+          memoryProviders: deps.memoryProviders,
+          jobs: deps.jobs,
+          resolveModel: deps.executor.resolveModel,
+          loadSecrets: deps.loadMemorySecrets,
+        },
+        runId,
+      );
+    }),
+    "memory.consolidate": asOwner(
+      ({ botId }: { botId: string }) =>
+        deps.prisma.bot.findUnique({ where: { id: botId }, select: OWNER }),
+      async ({ botId }) => {
+        if (!deps.memory) return;
+        await consolidateMemory(
+          {
+            prisma: deps.prisma,
+            runtime: deps.runtime,
+            memory: deps.memory,
+            memoryProviders: deps.memoryProviders,
+            jobs: deps.jobs,
+            resolveModel: deps.executor.resolveModel,
+            loadSecrets: deps.loadMemorySecrets,
+          },
+          botId,
+        );
+      },
+    ),
     "memory.extract": asOwner(thread, async (payload) => {
       if (!deps.archiveConversationMemory) {
         throw new Error("Automatic memory extraction is not configured.");

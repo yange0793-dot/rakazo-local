@@ -545,7 +545,7 @@ describe("explicit semantic recall", () => {
     expect(JSON.stringify(audit)).not.toContain("Exact stored memory body.");
   });
 
-  it("never records discovery, failed, oversized, or untyped provider bodies as observed facts", async () => {
+  it("never records discovery, failed, or untyped provider bodies as observed facts", async () => {
     const { ctx, recall, read } = semanticToolContext();
     recall.mockResolvedValueOnce({
       ok: true,
@@ -555,16 +555,6 @@ describe("explicit semantic recall", () => {
     expect(ctx.memory.observedFacts).toBeUndefined();
     for (const response of [
       { ok: false as const, error: "missing" },
-      {
-        ok: true as const,
-        value: {
-          id: "fact-a",
-          revision: 1,
-          kind: "durable" as const,
-          memory: "界".repeat(5000),
-          score: 1,
-        },
-      },
       {
         ok: true as const,
         value: { id: "fact-a", revision: 1, memory: "No authoritative kind.", score: 1 },
@@ -726,14 +716,15 @@ describe("explicit semantic recall", () => {
       details: {
         kind: "lesson",
         matched: 1,
-        references: [{ id: "lesson-long", revision: 7 }],
-        omitted: [{ id: "lesson-long", revision: 7, reason: "body_budget" }],
+        shown: 1,
+        omitted: 0,
       },
     });
-    expect(text).toContain("id: lesson-long; revision: 7");
+    expect(text).toContain("id: lesson-long;");
+    expect(text).toContain("revision: 7");
     expect(text).toContain("部署失败时先检查依赖");
     expect(text).not.toContain(body);
-    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_LESSON_NOTES_BYTES);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(MAX_RECALLED_MEMORY_BYTES);
 
     const reference = notes.shown[0]!;
     const tool = builtinAgentTools.find((entry) => entry.name === "recall_memory")!;
@@ -925,9 +916,12 @@ describe("explicit semantic recall", () => {
       ok: true,
       value: { id: "fact-a", revision: 2, memory: "界".repeat(5_000), score: 1 },
     });
-    expect(await memoryTools.recall_memory!(ctx, memoryCall("recall_memory", args))).toEqual({
-      ok: false,
-      error: "The memory body exceeds the read response budget.",
+    expect(await memoryTools.recall_memory!(ctx, memoryCall("recall_memory", args))).toMatchObject({
+      details: {
+        ok: true,
+        shown: 1,
+        nextRead: { id: "fact-a", expected_revision: 2, offset: 2000 },
+      },
     });
   });
 
@@ -1287,5 +1281,35 @@ describe("revisioned semantic forget", () => {
     );
     expect(result).toHaveProperty("error", expect.stringContaining("positive integer"));
     expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("blocks forget_memory for helper runs, external messaging runs, and empty scope", async () => {
+    const helper = semanticToolContext({ trigger: BACKGROUND_HELPER_TRIGGER });
+    expect(
+      await memoryTools.forget_memory!(
+        helper.ctx,
+        memoryCall("forget_memory", { id: "fact-1", expected_revision: 1 }),
+      ),
+    ).toEqual({ error: "A helper cannot write memory. Return the fact to the bot instead." });
+    expect(helper.forget).not.toHaveBeenCalled();
+
+    const external = semanticToolContext({ external: true });
+    expect(
+      await memoryTools.forget_memory!(
+        external.ctx,
+        memoryCall("forget_memory", { id: "fact-1", expected_revision: 1 }),
+      ),
+    ).toEqual({ error: "Semantic memory is not available in this run." });
+    expect(external.forget).not.toHaveBeenCalled();
+
+    const noScope = semanticToolContext();
+    noScope.ctx.memory.scope = null;
+    expect(
+      await memoryTools.forget_memory!(
+        noScope.ctx,
+        memoryCall("forget_memory", { id: "fact-1", expected_revision: 1 }),
+      ),
+    ).toEqual({ error: "Semantic memory is not available in this run." });
+    expect(noScope.forget).not.toHaveBeenCalled();
   });
 });

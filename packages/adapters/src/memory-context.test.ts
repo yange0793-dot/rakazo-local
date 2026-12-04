@@ -107,13 +107,16 @@ describe("agent memory context", () => {
       ),
     );
 
-    const result = await loadAgentMemoryContext(storeWith(read), "bot-1", context, 300);
+    const result = await loadAgentMemoryContext(storeWith(read), "bot-1", context, 400);
 
-    expect(Buffer.byteLength(result ?? "", "utf8")).toBeLessThanOrEqual(300);
+    expect(Buffer.byteLength(result ?? "", "utf8")).toBeLessThanOrEqual(400);
     expect(result).toContain("## bot: new.md");
     expect(result).not.toContain("old.md");
     expect(result).not.toContain("old fact");
     expect(result).toContain("recent fact");
+    expect(result).toContain(
+      "(Additional memory was omitted or truncated due to budget; call recall_memory to search it.)",
+    );
     expect(result).not.toContain("�");
     expect(result?.endsWith("</durable_memory>")).toBe(true);
   });
@@ -202,14 +205,17 @@ describe("memory prompt budget", () => {
     expect(full.text!.split("</durable_memory>")).toHaveLength(2);
     expect(full.plan.usedBytes).toBe(Buffer.byteLength(full.text!));
 
-    const { text, plan } = buildAgentMemoryPrompt(input, 350, options);
+    const overflowNotice =
+      "\n\n(Additional memory was omitted or truncated due to budget; call recall_memory to search it.)";
+    const { text, plan } = buildAgentMemoryPrompt(input, 450, options);
+    expect(text).toContain(`${overflowNotice}\n</durable_memory>`);
     const body = text!.slice(
       text!.indexOf("\n", text!.indexOf("## bot:")) + 1,
-      -"</durable_memory>".length - 1,
+      -`${overflowNotice}\n</durable_memory>`.length,
     );
     expect(body.endsWith(suffix)).toBe(true);
     expect(plan.usedBytes).toBe(Buffer.byteLength(text!));
-    expect(plan.usedBytes).toBeLessThanOrEqual(350);
+    expect(plan.usedBytes).toBeLessThanOrEqual(450);
     expect(plan.documents[0]).toMatchObject({
       totalBytes: full.plan.documents[0]!.totalBytes,
       includedBytes: Buffer.byteLength(body),
@@ -219,11 +225,12 @@ describe("memory prompt budget", () => {
   });
 
   it("reports every document when they all fit", () => {
-    const { plan } = buildAgentMemoryPrompt([
+    const { text, plan } = buildAgentMemoryPrompt([
       doc("MEMORY.md", "recent", 2, "2026-08-15T12:00:00.000Z"),
       doc("old.md", "older", 1, "2026-08-14T12:00:00.000Z"),
     ]);
 
+    expect(text).not.toContain("call recall_memory to search it.");
     expect(plan.omitted).toEqual([]);
     expect(plan.documents.map((entry) => entry.path)).toEqual(["MEMORY.md", "old.md"]);
     expect(plan.documents.every((entry) => !entry.truncated)).toBe(true);
@@ -241,6 +248,9 @@ describe("memory prompt budget", () => {
     );
 
     expect(text).toBeDefined();
+    expect(text).toContain(
+      "\n\n(Additional memory was omitted or truncated due to budget; call recall_memory to search it.)\n</durable_memory>",
+    );
     expect(plan.documents[0]?.truncated).toBe(true);
     expect(plan.omitted.map((entry) => entry.path)).toEqual(["older.md"]);
     expect(plan.omitted[0]?.includedBytes).toBe(0);

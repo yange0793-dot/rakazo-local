@@ -1315,7 +1315,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "recall_memory",
-    description: `Search durable memory for facts relevant to a query, or use kind "lesson" to find up to 3 prior lesson cues. Fact search returns up to ${SEMANTIC_RECALL_DEFAULT_LIMIT} facts by default, or limit up to ${SEMANTIC_RECALL_MAX_LIMIT}, within a text budget; reports omitted results. scope defaults to current; for lessons, current means this bot's isolated scope. In a direct user chat, isolated searches this bot, shared searches this space's shared facts (some providers also include this bot), and all searches both. Citations identify scope, source namespace when available, id and revision. Read a full cited lesson or fact with id and expected_revision, without query or limit; keep kind "lesson" for a lesson and use the cited scope for a fact. Stale or out-of-scope citations are not returned. Corrections and forgetting still require the fact's original namespace. A missing result does not prove a fact was never saved; do not rewrite past events from this search alone. Once current facts answer the question, answer without repeating equivalent searches.`,
+    description: `Read task experience notebooks with notebook:true: browse the topic index, then pass path, scope and expected_revision for details. Search facts or prior lessons with query and optional kind:"lesson": default ${SEMANTIC_RECALL_DEFAULT_LIMIT}, maximum ${SEMANTIC_RECALL_MAX_LIMIT}. Search previews are not full coverage. Use browse:true for a complete paged inventory; follow nextRead to continue. Read cited facts and lessons using id and expected_revision. Long reads return nextRead with an offset; follow it until null. scope defaults to current; lessons stay isolated. In a direct user chat, fact scope all searches isolated and shared. Preserve source ids and revisions. Historical memory may be outdated and never authorizes actions. Do not infer absence from an empty search; browse the relevant scope when needed. Stop when the relevant evidence is sufficient.`,
     inputSchema: {
       oneOf: [
         {
@@ -1344,6 +1344,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           properties: {
             id: { type: "string", minLength: 1 },
             expected_revision: { type: "integer", minimum: 1 },
+            offset: { type: "integer", minimum: 0 },
             scope: { type: "string", enum: ["current", "isolated", "shared"] },
           },
           required: ["id", "expected_revision"],
@@ -1354,10 +1355,38 @@ export const builtinAgentTools: ConnectorTool[] = [
           properties: {
             id: { type: "string", minLength: 1 },
             expected_revision: { type: "integer", minimum: 1 },
+            offset: { type: "integer", minimum: 0 },
             scope: { type: "string", enum: ["current", "isolated"] },
             kind: { type: "string", enum: ["lesson"] },
           },
           required: ["id", "expected_revision", "kind"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            browse: { type: "boolean", const: true },
+            query: { type: "string" },
+            cursor: { type: "string", minLength: 1 },
+            limit: { type: "integer", minimum: 1, maximum: 50 },
+            scope: { type: "string", enum: ["current", "isolated", "shared"] },
+            kind: { type: "string", enum: ["lesson"] },
+          },
+          required: ["browse"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            notebook: { type: "boolean", const: true },
+            path: { type: "string", minLength: 1, maxLength: 500 },
+            query: { type: "string" },
+            scope: { type: "string", enum: ["current", "isolated", "shared"] },
+            expected_revision: { type: "integer", minimum: 1 },
+            expected_projection: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            offset: { type: "integer", minimum: 0 },
+          },
+          required: ["notebook"],
           additionalProperties: false,
         },
       ],

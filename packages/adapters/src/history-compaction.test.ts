@@ -211,13 +211,12 @@ describe("formatRecalledMemory", () => {
     expect(block).toContain("</recalled_memory>");
   });
 
-  it("stops at the five-fact automatic recall cap and reports the selection", () => {
+  it("includes more than five relevant facts when the context budget permits", () => {
     const results = Array.from({ length: 25 }, (_, i) => ({ memory: `fact ${i}.` }));
     const block = formatRecalledMemory(results);
-    expect(MAX_RECALLED_MEMORIES).toBe(5);
-    expect(block).toContain("fact 4.");
-    expect(block).not.toContain("fact 5.");
-    expect(block).toContain("Showing 5 of 25 recalled facts; 20 omitted");
+    expect(MAX_RECALLED_MEMORIES).toBeGreaterThanOrEqual(25);
+    expect(block).toContain("fact 24.");
+    expect(block).toContain("Showing 25 of 25 recalled facts; 0 omitted");
   });
 
   it("does not let repeated citations consume the budget for different facts", () => {

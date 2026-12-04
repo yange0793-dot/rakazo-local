@@ -47,6 +47,7 @@ describe("memory store contract shape", () => {
         spaceId: "workspace-1",
         scope: "bot",
         botId: "bot-1",
+        path: { not: { startsWith: "knowledge/state/" } },
       },
       orderBy: [{ updatedAt: "desc" }, { path: "asc" }],
     });

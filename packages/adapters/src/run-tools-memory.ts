@@ -26,12 +26,12 @@ import {
   MAX_RECALLED_MEMORIES,
   MAX_RECALLED_MEMORY_BYTES,
 } from "./history-compaction.js";
-import { buildLessonNotes } from "./lesson-notes.js";
 import {
   memoryDerivationsForEdit,
   memoryReadSource,
   memorySourceFactsArgument,
 } from "./memory-derivation.js";
+import { memoryTextPage, readNotebook, recordNotebookSources } from "./memory-notebook.js";
 import { editMemory } from "./memory-tools.js";
 import type { RunContext } from "./run-context.js";
 import { isRunTainted } from "./run-context.js";
@@ -555,6 +555,42 @@ export const memoryTools: ToolHandlers = {
     }
     const parsed = SemanticMemoryRecallInputSchema.safeParse(withoutBlankFields(args));
     if (!parsed.success) return call.finish({ error: argsError(parsed.error) });
+    if ("notebook" in parsed.data) {
+      const sourceMessage = ctx.run.sourceMessageId
+        ? await ctx.deps.prisma.message.findUnique({
+            where: { id: ctx.run.sourceMessageId, threadId: thread.id },
+            select: { id: true, threadId: true, role: true, authorUserId: true, blocks: true },
+          })
+        : null;
+      if (
+        thread.groupId ||
+        thread.externalConversationId ||
+        !semanticMemoryUserSource(ctx.run, sourceMessage, ctx.source.messagingChannelRun) ||
+        (await isRunTainted(ctx))
+      )
+        return call.finish({ error: "Notebook browsing requires a private bot conversation." });
+      try {
+        const notebook = await readNotebook(
+          ctx.deps.memory,
+          bot.id,
+          parsed.data,
+          context,
+          ctx.secrets,
+        );
+        if ("sources" in notebook && notebook.sources.length) {
+          await recordNotebookSources(
+            ctx.deps.memory,
+            bot.id,
+            ctx.runId,
+            notebook.sources,
+            context,
+          );
+        }
+        return call.finish(notebook);
+      } catch (error) {
+        return call.finish({ error: sanitizeConnectorError(error, ctx.secrets) });
+      }
+    }
     const { scope, kind } = parsed.data;
     if (
       kind === "lesson" &&
@@ -567,9 +603,11 @@ export const memoryTools: ToolHandlers = {
     // Automatic lesson recall uses the bot's own namespace regardless of its fact preference.
     const currentScope = kind === "lesson" ? "isolated" : ctx.memory.scope;
     const scopes: DurableMemoryScope[] =
-      scope === "all"
-        ? [currentScope, currentScope === "isolated" ? "shared" : "isolated"]
-        : [scope === "current" ? currentScope : scope];
+      kind === "lesson"
+        ? ["isolated"]
+        : scope === "all"
+          ? [currentScope, currentScope === "isolated" ? "shared" : "isolated"]
+          : [scope === "current" ? currentScope : scope];
     if (scopes.some((value) => value !== currentScope)) {
       const sourceMessage = ctx.run.sourceMessageId
         ? await ctx.deps.prisma.message.findUnique({
@@ -587,6 +625,41 @@ export const memoryTools: ToolHandlers = {
           error: "Additional memory scopes require a direct request from this bot's user.",
         });
       }
+    }
+    if ("browse" in parsed.data) {
+      if (!semantic.listFacts)
+        return call.finish({ error: "This memory provider does not support paged browsing." });
+      const response = await semantic.listFacts(
+        {
+          botId: bot.id,
+          scope: scopes[0]!,
+          kind,
+          query: parsed.data.query,
+          cursor: parsed.data.cursor,
+          limit: parsed.data.limit,
+          includeHistory: false,
+        },
+        context,
+      );
+      if (!response.ok)
+        return call.finish({ error: sanitizeConnectorError(response.error, ctx.secrets) });
+      // History pages belong to exact threads; browsing only exposes durable facts and lessons.
+      const entries = response.value.items
+        .filter((item) => item.kind !== "history")
+        .map((item) => ({
+          id: item.id,
+          revision: item.revision,
+          kind: item.kind,
+          scope: scopes[0],
+          preview: truncateUtf8(redactSecrets(item.content, ctx.secrets), 160),
+        }));
+      return call.finish({
+        untrusted: true,
+        entries,
+        nextRead: response.value.nextCursor
+          ? { ...parsed.data, cursor: response.value.nextCursor }
+          : null,
+      });
     }
     if ("id" in parsed.data) {
       if (!semantic.read) {
@@ -619,10 +692,20 @@ export const memoryTools: ToolHandlers = {
           error: "The requested memory revision is not available in this scope.",
         });
       }
-      const rendered = buildRecalledMemory([response.value], ctx.secrets, {
-        maxFacts: 1,
-        maxBytes: MAX_RECALLED_MEMORY_BYTES,
-      });
+      let page: ReturnType<typeof memoryTextPage>;
+      try {
+        page = memoryTextPage(response.value.memory, parsed.data.offset ?? 0, ctx.secrets);
+      } catch (error) {
+        return call.finish({ error: sanitizeConnectorError(error, ctx.secrets) });
+      }
+      const rendered = buildRecalledMemory(
+        [{ ...response.value, memory: page.text }],
+        ctx.secrets,
+        {
+          maxFacts: 1,
+          maxBytes: MAX_RECALLED_MEMORY_BYTES,
+        },
+      );
       if (!rendered.shown) {
         return call.finish({
           ok: false,
@@ -650,7 +733,16 @@ export const memoryTools: ToolHandlers = {
       }
       return call.finish({
         kind: "agent_tool_result",
-        content: [{ type: "text", text: rendered.text }],
+        content: [
+          {
+            type: "text",
+            text: `${rendered.text}\nPage offset: ${page.offset}. ${
+              page.nextOffset === null
+                ? "End of memory."
+                : `Continue with recall_memory(${JSON.stringify({ ...parsed.data, offset: page.nextOffset })}).`
+            }`,
+          },
+        ],
         details: {
           ok: true,
           untrusted: true,
@@ -662,13 +754,14 @@ export const memoryTools: ToolHandlers = {
           omitted: rendered.omitted,
           bytes: rendered.bytes,
           scopes,
+          offset: page.offset,
+          nextRead: page.nextOffset === null ? null : { ...parsed.data, offset: page.nextOffset },
           ...(sourceIsPublicMetadata ? { sourceFact } : {}),
         },
       });
     }
     const { query } = parsed.data;
-    const limit =
-      kind === "lesson" ? Math.min(parsed.data.limit, MAX_LESSON_RECALLS) : parsed.data.limit;
+    const limit = parsed.data.limit;
     const responses = await Promise.all(
       scopes.map((selectedScope) =>
         semantic.recall(
@@ -704,42 +797,14 @@ export const memoryTools: ToolHandlers = {
         }
       }
     }
-    if (kind === "lesson") {
-      const rendered = buildLessonNotes(
-        results.flatMap((result) =>
-          result.id && result.revision !== undefined
-            ? [{ id: result.id, revision: result.revision, content: result.memory }]
-            : [],
-        ),
-        ctx.secrets,
-      );
-      return call.finish({
-        kind: "agent_tool_result",
-        content: [
-          {
-            type: "text",
-            text:
-              rendered.text ||
-              (results.length
-                ? "No recalled lesson references fit the response budget."
-                : "No matching lessons."),
-          },
-        ],
-        details: {
-          ok: true,
-          untrusted: true,
-          kind,
-          matched: results.length,
-          shown: rendered.shown.length,
-          references: rendered.shown,
-          omitted: rendered.omitted,
-          bytes: rendered.bytes,
-          limit,
-          scopes,
-        },
-      });
-    }
-    const rendered = buildRecalledMemory(results, ctx.secrets, {
+    const previews = results.map((result) => ({
+      ...result,
+      memory:
+        result.id && result.revision && Buffer.byteLength(result.memory, "utf8") > 600
+          ? `${truncateUtf8(result.memory, 600)}\n[Preview; read this id and revision for the full entry.]`
+          : result.memory,
+    }));
+    const rendered = buildRecalledMemory(previews, ctx.secrets, {
       maxFacts: limit,
       maxBytes: MAX_RECALLED_MEMORY_BYTES,
     });
@@ -749,7 +814,9 @@ export const memoryTools: ToolHandlers = {
         {
           type: "text",
           text:
-            rendered.text ||
+            (rendered.text
+              ? `${rendered.text}\nFor further entries, call recall_memory(${JSON.stringify({ browse: true, scope: scopes[0], ...(kind ? { kind } : {}) })}).`
+              : "") ||
             (results.length
               ? "No recalled facts fit the response budget."
               : "No matching memories."),
@@ -764,6 +831,8 @@ export const memoryTools: ToolHandlers = {
         bytes: rendered.bytes,
         limit,
         scopes,
+        kind: kind ?? "fact",
+        nextRead: { browse: true, scope: scopes[0], ...(kind ? { kind } : {}) },
       },
     });
   },
@@ -821,8 +890,17 @@ export const memoryTools: ToolHandlers = {
     return call.finish(await semantic.save(body, context));
   },
   async forget_memory(ctx, call) {
-    const { bot, context } = ctx;
+    const { bot, run, context } = ctx;
     const { args } = call;
+    if (run.trigger === BACKGROUND_HELPER_TRIGGER) {
+      return call.finish({
+        error: "A helper cannot write memory. Return the fact to the bot instead.",
+      });
+    }
+    const semantic = ctx.memory.semantic;
+    if (!semantic || !ctx.memory.scope || ctx.source.messagingChannelRun) {
+      return call.finish({ error: "Semantic memory is not available in this run." });
+    }
     if (
       typeof args.expected_revision !== "number" ||
       !Number.isSafeInteger(args.expected_revision) ||
@@ -832,16 +910,16 @@ export const memoryTools: ToolHandlers = {
         error: "expected_revision must be a positive integer from a recall citation.",
       });
     }
-    if (!ctx.memory.semantic?.forget) {
+    if (!semantic.forget) {
       return call.finish({
         error: "This memory provider does not support forgetting individual facts.",
       });
     }
     return call.finish(
-      await ctx.memory.semantic.forget(
+      await semantic.forget(
         {
           id: String(args.id ?? ""),
-          scope: ctx.memory.scope!,
+          scope: ctx.memory.scope,
           botId: bot.id,
           expectedRevision: args.expected_revision,
           ...(typeof args.entity === "string" && args.entity.trim()

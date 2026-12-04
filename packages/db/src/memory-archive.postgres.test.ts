@@ -321,7 +321,7 @@ postgres("automatic memory archive (isolated PostgreSQL)", () => {
     expect(await archive.pending(100)).toEqual([]);
   });
 
-  it("never resurrects a forgotten fact or an exact repeat from a later turn", async () => {
+  it("keeps a forgotten source retired while allowing a new user turn to relearn the fact", async () => {
     const listed = await facts.list({ botId, scope: "isolated" }, ctx);
     const saved = listed.items.find((fact) => fact.content === "Prefer a narrow console.")!;
     await facts.forget({ id: saved.id, botId, scope: "isolated", expectedRevision: 1 }, ctx);
@@ -350,15 +350,27 @@ postgres("automatic memory archive (isolated PostgreSQL)", () => {
       ],
       ctx,
     );
-    expect(result).toEqual({ saved: 0, updated: 0, skipped: 1, removed: 0 });
+    expect(result).toEqual({ saved: 1, updated: 0, skipped: 0, removed: 0 });
     const after = await facts.list({ botId, scope: "isolated", includeHistory: true }, ctx);
     expect(after.items.find((fact) => fact.id === saved.id)).toMatchObject({
       status: "forgotten",
       revision: 2,
       content: "[forgotten]",
     });
-    // Forgetting erases the stored body instead of keeping a hidden copy of it.
-    expect(after.items.some((fact) => fact.content === "Prefer a narrow console.")).toBe(false);
+    const relearned = after.items.find(
+      (fact) => fact.status === "active" && fact.content === "Prefer a narrow console.",
+    )!;
+    expect(relearned.id).not.toBe(saved.id);
+    expect(relearned.provenance.messageId).toBe("ma-m3");
+    await facts.forget(
+      { id: relearned.id, botId, scope: "isolated", expectedRevision: relearned.revision },
+      ctx,
+    );
+    expect(
+      (await facts.list({ botId, scope: "isolated", includeHistory: true }, ctx)).items.some(
+        (fact) => fact.content === "Prefer a narrow console.",
+      ),
+    ).toBe(false);
   });
 
   it("rejects a batch from before a clear and reseeds the next generation", async () => {

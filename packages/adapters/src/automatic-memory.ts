@@ -14,9 +14,9 @@ import type { MemoryArchiveBatch, PrismaClient } from "@rakazo/db";
 import { FORCE_BATCH_MESSAGES, MemoryArchiveStore } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { MAX_EXTRACTION_REQUEST_BYTES } from "./langmem-memory-extractor.js";
-import { readAgentMemory } from "./memory-context.js";
+import { AGENT_MEMORY_MAX_BYTES, readAgentMemory } from "./memory-context.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
-import { truncateUtf8 } from "./utf8.js";
+import { byteLength, truncateUtf8 } from "./utf8.js";
 
 /** A normal background pass finishes within one job lease; the rest defers to another job. */
 const DEFAULT_MAX_BATCHES = 4;
@@ -170,6 +170,12 @@ async function archiveBatch(
 
   try {
     await deps.jobs.enqueue(semanticMemorySyncJob(batch.spaceId));
+    await deps.jobs.enqueue({
+      name: "memory.consolidate",
+      payload: { botId: batch.botId },
+      replaceKey: `memory.consolidate:${batch.botId}`,
+      maxAttempts: 2,
+    });
   } catch (error) {
     // The facts are committed; reconciliation drains the outbox, so do not fail the batch.
     getLogger().error("Automatic memory saved but its index sync job was not enqueued", error, {
@@ -191,13 +197,16 @@ async function buildExtractionRequest(
     "end",
   );
   const recalled = await recallRelatedFacts(deps, batch, ctx, query);
-  const notes = (await readAgentMemory(deps.memory, batch.botId, ctx)).map(
-    (document): MemoryExtractionNote => ({
-      scope: document.scope,
-      path: redactSecrets(document.path, secrets),
-      revision: document.revision,
-      content: redactSecrets(document.content, secrets),
-    }),
+  const notes = capExtractionNotes(
+    (await readAgentMemory(deps.memory, batch.botId, ctx)).map(
+      (document): MemoryExtractionNote => ({
+        scope: document.scope,
+        path: redactSecrets(document.path, secrets),
+        revision: document.revision,
+        content: redactSecrets(document.content, secrets),
+      }),
+    ),
+    AGENT_MEMORY_MAX_BYTES,
   );
   return {
     messages: batch.messages.map((message) => ({
@@ -207,6 +216,33 @@ async function buildExtractionRequest(
     existing: mergeExisting(recalled, batch.retirementEvidence, secrets),
     notes,
   };
+}
+
+function capExtractionNotes(
+  notes: readonly MemoryExtractionNote[],
+  maxBytes: number,
+): MemoryExtractionNote[] {
+  const result: MemoryExtractionNote[] = [];
+  let remaining = maxBytes - 2;
+  for (const note of notes) {
+    const overhead = byteLength(JSON.stringify({ ...note, content: "" }));
+    if (overhead >= remaining) break;
+    const contentBudget = remaining - overhead;
+    let content =
+      byteLength(note.content) > contentBudget
+        ? truncateUtf8(note.content, contentBudget, "end")
+        : note.content;
+    let capped = { ...note, content };
+    while (byteLength(JSON.stringify(capped)) > remaining) {
+      content = truncateUtf8(content, Math.floor(byteLength(content) / 2));
+      capped = { ...note, content };
+    }
+    const used = byteLength(JSON.stringify(capped)) + (result.length ? 1 : 0);
+    if (used > remaining) break;
+    result.push(capped);
+    remaining -= used;
+  }
+  return result;
 }
 
 /**
@@ -295,7 +331,8 @@ function verifyProposedChanges(
       );
     }
     return (
-      redactSecrets(change.content, secrets) === change.content && !change.content.includes(REDACTED)
+      redactSecrets(change.content, secrets) === change.content &&
+      !change.content.includes(REDACTED)
     );
   });
 }

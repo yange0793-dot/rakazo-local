@@ -51,6 +51,23 @@ function factContext(actor: Actor, botId: string, operationId: string, signal?: 
 
 export function memoryRoutes(ctx: RouterContext) {
   const { deps, repos, taughtSkills, agentSkills, authed } = ctx;
+  const notebookContent = async (
+    doc: { scope: string; botId: string | null; path: string; content: string },
+    actor: Actor,
+    signal?: AbortSignal,
+  ) => {
+    if (!doc.path.startsWith("knowledge/topics/")) return doc.content;
+    const snapshot = await deps.memory.read(
+      { scope: doc.scope as "bot" | "user", botId: doc.botId ?? undefined, path: doc.path },
+      {
+        operationId: "memory.notebook",
+        traceId: "memory.notebook",
+        ...actor,
+        signal: signal ?? new AbortController().signal,
+      },
+    );
+    return snapshot.documents[0]?.content ?? "";
+  };
   const managedProvider = async (actor: Actor, botId: string) => {
     // Even an unsupported provider must not let a foreign or invented bot through.
     await repos.getBot(actor, botId, { includeArchived: true });
@@ -177,7 +194,10 @@ export function memoryRoutes(ctx: RouterContext) {
           if (block?.kind !== "lesson_draft" || block.status === "saved") return null;
           const nextBlocks = [...blocks];
           nextBlocks[index] = { ...block, status: "saved" };
-          await tx.message.update({ where: { id: messageId }, data: { blocks: nextBlocks as never } });
+          await tx.message.update({
+            where: { id: messageId },
+            data: { blocks: nextBlocks as never },
+          });
           const event = await appendEventInTransaction(tx, {
             spaceId: context.actor.spaceId,
             threadId,
@@ -219,19 +239,22 @@ export function memoryRoutes(ctx: RouterContext) {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
             spaceId: context.actor.spaceId,
+            path: { not: { startsWith: "knowledge/state/" } },
             ...(input.botId ? { botId: input.botId } : {}),
             ...(input.scope ? { scope: input.scope } : {}),
           },
         });
-        return docs.map((doc) => ({
-          id: doc.id,
-          scope: doc.scope as "bot" | "user",
-          botId: doc.botId,
-          path: doc.path,
-          content: doc.content,
-          revision: doc.revision,
-          updatedAt: doc.updatedAt.toISOString(),
-        }));
+        return Promise.all(
+          docs.map(async (doc) => ({
+            id: doc.id,
+            scope: doc.scope as "bot" | "user",
+            botId: doc.botId,
+            path: doc.path,
+            content: await notebookContent(doc, context.actor, context.signal),
+            revision: doc.revision,
+            updatedAt: doc.updatedAt.toISOString(),
+          })),
+        );
       }),
       budget: authed.memory.budget.handler(async ({ context, input }) => {
         await repos.getBot(context.actor, input.botId);
@@ -321,10 +344,18 @@ export function memoryRoutes(ctx: RouterContext) {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
             spaceId: context.actor.spaceId,
+            path: { not: { startsWith: "knowledge/state/" } },
             ...(input.botId ? { botId: input.botId } : {}),
           },
         });
-        return docs.map((d) => `# ${d.path}\n\n${d.content}`).join("\n\n");
+        return (
+          await Promise.all(
+            docs.map(
+              async (doc) =>
+                `# ${doc.path}\n\n${await notebookContent(doc, context.actor, context.signal)}`,
+            ),
+          )
+        ).join("\n\n");
       }),
       providerConfig: authed.memory.providerConfig.handler(async ({ context }) => {
         const config = await findSpaceMemoryConfig(deps.prisma, context.actor.spaceId);

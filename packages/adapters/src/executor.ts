@@ -123,6 +123,7 @@ import { settleManagedWorkEventsForRun } from "./managed-work-events.js";
 import { resumeManagedExternalInput } from "./managed-work-input.js";
 import { createMediaGenerationProvider } from "./media-generation-factory.js";
 import { buildAgentMemoryPrompt, readAgentMemory } from "./memory-context.js";
+import { recordNotebookSources } from "./memory-notebook.js";
 import { resolveMemberMainModel, selectConfiguredModel } from "./model-roles.js";
 import {
   findConnectedModelCredential,
@@ -1942,6 +1943,29 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
           });
         }
         const recalledMemory = recallBlock?.text ?? "";
+        if (!turnCheckpoint && !scripted) {
+          const sources = [
+            ...(recalled?.ok
+              ? recalled.value.flatMap((fact) =>
+                  fact.id && fact.revision && fact.kind && fact.kind !== "history"
+                    ? [
+                        {
+                          id: fact.id,
+                          revision: fact.revision,
+                          kind: fact.kind,
+                          botId: bot.id,
+                          scope: memoryScope!,
+                        },
+                      ]
+                    : [],
+                )
+              : []),
+            ...memoryDocuments
+              .filter((doc) => !doc.path.startsWith("knowledge/"))
+              .flatMap((doc) => doc.sources ?? []),
+          ];
+          await recordNotebookSources(deps.memory, bot.id, runId, sources, context);
+        }
         const lessonNotes = buildLessonNotes(
           lessonRecall?.ok
             ? lessonRecall.value.flatMap((result) =>

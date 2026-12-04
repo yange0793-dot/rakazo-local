@@ -5,6 +5,7 @@ import type {
   CacheCapabilities as ConnectionCacheCapabilities,
   ConnectionCatalogItem,
   MemoryDerivedSpan,
+  MemorySourceFact,
   ModelApiProtocol,
   ModelReasoningCapabilities,
   PurchaseCardField,
@@ -361,6 +362,7 @@ export interface MemorySnapshot {
     content: string;
     revision: number;
     updatedAt?: string;
+    sources?: MemorySourceFact[];
   }>;
 }
 
@@ -399,6 +401,7 @@ export interface MemoryRemoveRequest {
   scope: "bot" | "user";
   botId?: string;
   path: string;
+  expectedRevision?: number;
 }
 
 export interface MemoryRevision {
@@ -887,6 +890,8 @@ export interface BackgroundJobPayloads {
   "memory.sync": { spaceId: string };
   /** Background extraction uses only source pointers; the host opens scoped messages. */
   "memory.extract": { threadId: string; botId: string; userId: string };
+  "memory.learn": { runId: string };
+  "memory.consolidate": { botId: string };
   /** Review one finished run and draft a skill card; never changes behavior by itself. */
   "harness.reflect": { runId: string; auto?: true; exceptMessageId?: string };
   "messaging.deliver": { runId?: string };
